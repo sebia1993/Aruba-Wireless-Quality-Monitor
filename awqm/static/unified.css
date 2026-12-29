@@ -1604,3 +1604,25 @@ body[data-screen=settings] #notice:empty {display:none}
 #ap-return-notice [data-status=normal] {color:var(--good)}
 #ap-return-notice [data-status=unknown] {color:var(--warn)}
 #ap-return-notice button {color:var(--accent);margin-inline-start:auto}
+
+/* Use the same status accents in the directory, scoped cards and AP list. */
+.ui-kpi[data-tone="bad"] strong {color:var(--bad)}
+.review-preview-evidence .radio-metric-bar,
+.ap-reading-grid .radio-metric-bar {display:block;min-width:0;margin-top:.25rem;block-size:.36rem}
+.review-preview-evidence .radio-metric-bar {max-inline-size:16rem}
+.ap-row-reasons .rf-percent {position:relative;white-space:nowrap;font-variant-numeric:tabular-nums}
+.ap-row-reasons .rf-percent .radio-metric-bar {position:absolute;inset-inline-start:0;top:100%;block-size:3px;pointer-events:none}
+.ap-reading-grid {font-variant-numeric:tabular-nums}
+.ap-row-status .ap-metric-time {color:var(--muted)}
+#obs-hub .ap-row-disclosure button {color:var(--accent);font-size:.83rem;white-space:nowrap}
+@media (forced-colors:active) {
+  .radio-metric-bar {appearance:auto}
+}
+
+@media screen and (max-width:820px) {
+  #content .obs-adaptive-table [data-column-schema="obs-ap"] > tbody > tr > td:has(.ap-row-status) {
+    grid-column:1/-1;
+  }
+  .ap-reading-grid > * {padding:.35rem .25rem}
+  .ap-reading-grid > :not(:nth-child(3n+1)) {word-break:keep-all}
+}

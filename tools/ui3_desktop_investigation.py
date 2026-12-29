@@ -93,12 +93,15 @@ def exercise_cards(root, browser):
                 grid = row.locator(".ap-reading-grid")
                 expect(grid).to_be_hidden()
                 capture(page,"ap-review")
-                expand = row.get_by_role("button",name="보기", exact=True)
+                expect(reasons.locator("progress[value='88'][max='100']")).to_have_count(1)
+                expect(reasons.locator("progress[value='39'][max='100']")).to_have_count(1)
+                expand = row.get_by_role("button",name="대역별 수치", exact=True)
                 expect(expand).to_be_in_viewport(ratio=1)
                 button_box, first_box = expand.bounding_box(), first.bounding_box()
                 assert abs(button_box["y"] - first_box["y"]) < 12, "Keep the expansion control at the top of the row"
                 expand.click()
                 expect(grid).to_be_visible()
+                assert sorted(grid.locator("progress").evaluate_all("nodes=>nodes.map(n=>n.value)")) == [2,21,39,88]
                 values = grid.locator("span").all_text_contents()
                 assert sorted(tuple(values[i:i+3]) for i in range(0,len(values),3)) == [
                     ("2.4GHz · ch6","21%","39%"), ("5GHz · ch44","88%","2%")],values
@@ -110,6 +113,7 @@ def exercise_cards(root, browser):
                 first.click()
                 expect(page.locator("#detail")).to_contain_text("AP-201")
                 expect(page.locator(".ap-summary-radio")).to_be_visible()
+                expect(page.locator(".ap-summary-radio .rf-sample-time")).to_have_count(2)
                 page.get_by_role("button", name="발생 시각 전후 조회",exact=True).click()
                 page.locator("#ap-manual-report-at").fill(
                     datetime.fromtimestamp(at,timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"))
@@ -125,9 +129,17 @@ def exercise_cards(root, browser):
                     expect(items.nth(3).locator("td").nth(3)).to_have_text(interference)
                     if band == "5GHz":
                         expect(items.nth(1)).to_contain_text("해당 시각 측정 기록 없음")
+                        expect(items.nth(1).locator("progress")).to_have_count(0)
                         expect(items.nth(0).locator("td").nth(1)).to_have_text("36")
                     else:
                         expect(items.nth(1).locator("td").nth(2)).to_have_text("0%")
+                        expect(items.nth(1).locator('progress[value="0"]')).to_have_count(2)
+                    expect(items.nth(3)).to_contain_text("비교용")
+                    bars = items.nth(3).locator("progress")
+                    expect(bars).to_have_count(2)
+                    assert bars.evaluate_all("""bars => bars.every(b => b.max===100 &&
+                        b.getAttribute("aria-hidden")==="true" && !b.dataset.tone &&
+                        b.parentElement.textContent===b.value+"%")""")
                 for wrap in comparisons.locator(".table-wrap").all():
                     assert wrap.evaluate("n => n.scrollWidth<=n.clientWidth+1")
                 capture(page,"ap-comparison")

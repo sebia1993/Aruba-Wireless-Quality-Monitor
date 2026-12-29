@@ -4597,8 +4597,15 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
           evidence.append(el("summary","Radio 근거 및 상세"),
             el("p",obsText+(r.observed_at?" · "+kst(r.observed_at)+" KST":""),"obs-note"),el("p",refText+" · "+attText+
             (r.quality_score!=null?" ("+r.quality_score+")":"")),cell);
-          band.append(evidence);
           const latest=d.available===true&&!d.paused&&r.display_fresh===true;
+          const observed=latest&&unified.operatorAbsoluteKst(r.observed_at);
+          if(observed){
+            const stamp=el("time",observed.slice(11),"rf-sample-time");
+            stamp.dateTime=new Date(r.observed_at*1000).toISOString();
+            stamp.title=observed;
+            band.append(stamp);
+          }
+          band.append(evidence);
           const metric=(value,kind)=>latest?unified.radioMetric(value,kind,false,r):"미확인";
           return [band,r.channel??"미측정",metric(r.utilization,"utilization"),
             metric(r.interference,"interference"),metric(r.noise,"noise"),metric(r.clients,"clients")];
@@ -7492,7 +7499,7 @@ async function renderObservationsHub(parent){
     const key=button.dataset.apReadings;
     if(open)expandedReadings.add(key);else expandedReadings.delete(key);
     button.setAttribute("aria-expanded",String(open));
-    button.textContent=open?"접기":"보기";
+    button.textContent=open?"수치 접기":"대역별 수치";
     button.nextElementSibling.hidden=!open;
   }
   function syncReadingToggle(){
@@ -7524,6 +7531,10 @@ async function renderObservationsHub(parent){
         const value=column.children[i].firstElementChild;
         const cell=el("span",value.textContent);
         if(j===0&&peers.length>1)cell.append(" · Radio "+(peers.indexOf(reading)+1));
+        // Only validated measurements have a bar. Keep the same tone and
+        // channel pairing as the optional full Radio columns.
+        const bar=value.querySelector("progress.radio-metric-bar");
+        if(bar)cell.append(bar.cloneNode(false));
         summary.append(cell);
       }
     }
@@ -7679,7 +7690,9 @@ async function renderObservationsHub(parent){
                   group.append(line);
                 }
                 const metric={utilization:"사용률",interference:"간섭률",noise:"잡음(NF)"}[r.metric]||"측정값";
-                line.append(" · ",el("strong",metric+" "+r.value+(r.metric==="noise"?" dBm":"%")));
+                const figure=el("strong",metric+" "+r.value+(r.metric==="noise"?" dBm":"%"));
+                appendRfBar(figure,r.metric,r.value,r.kind==="rf_danger"?"danger":r.kind==="rf_watch"?"watch":null);
+                line.append(" · ",figure);
                 const stamp=unified.operatorAbsoluteKst(r.last_at);
                 if(stamp){
                   const time=el("time",stamp.slice(11),"obs-note ap-metric-time");
@@ -9045,10 +9058,24 @@ function openOverviewReview(row,opener,entry){
   $("close").focus({preventScroll:true});
 }
 
+// The adjacent label carries the value and unit, including a measured zero.
+// Native progress is decorative and works without inline styles or scripts.
+function comparisonBar(value,max,tone){
+  const bar=el("progress",null,"radio-metric-bar");
+  bar.max=max;bar.value=value;
+  if(tone)bar.dataset.tone=tone;
+  bar.setAttribute("aria-hidden","true");
+  return bar;
+}
+function appendRfBar(cell,metric,value,level,style="rf-percent"){
+  if(!["utilization","interference"].includes(metric)||!Number.isFinite(value)||value<0||value>100)return;
+  cell.classList.add(style);
+  cell.append(comparisonBar(value,100,level==="danger"?"bad":level==="watch"?"warn":null));
+}
+
 // Keep the reason tied to this AP's representative event. Whole-AP maxima
 // may come from another radio or from a different point in time.
-function reviewPreviewEvidence(review){
-  const reason=Array.isArray(review.reasons)&&review.reasons.find(r=>r?.kind===review.representative);
+function reviewPreviewEvidence(review,reason){
   if(!reason)return "";
   const stamp=at=>Number.isSafeInteger(at)&&at>0&&at<=253402300799?kst(at)+" KST":"";
   switch(reason.kind){
@@ -9099,8 +9126,13 @@ function renderReviewPreview(host,entry){
       opener.setAttribute("aria-controls","detail");
       const reason=el("span",previewReasons[kind]||"확인 필요","review-preview-reason");
       reason.dataset.kind=kind;
-      const evidence=reviewPreviewEvidence(row.review);
-      if(evidence)reason.append(el("span",evidence,"review-preview-evidence"));
+      const event=Array.isArray(row.review.reasons)&&row.review.reasons.find(r=>r?.kind===kind);
+      const evidence=reviewPreviewEvidence(row.review,event);
+      if(evidence){
+        const reading=el("span",evidence,"review-preview-evidence");
+        if(kind==="rf_danger"||kind==="rf_watch")appendRfBar(reading,event.metric,event.value,kind.slice(3));
+        reason.append(reading);
+      }
       reason.id="preview-reason-"+rows.indexOf(row);
       opener.setAttribute("aria-describedby",reason.id);
       if(row.duplicate_name&&row.controller)opener.append(el("span"," · "+row.controller,"review-preview-owner"));
@@ -9144,6 +9176,15 @@ function selectOverviewCluster(id){
   applyScope({controller:""});
   $("global-cluster-scope").focus({preventScroll:true});
 }
+// One representative reason per review AP. Never total overlapping groups.
+function clusterReasons(group){
+  if(!group.review||group.stale||!group.by_reason)return "";
+  const parts=Object.entries(group.by_reason);
+  if(!parts.every(([k,n])=>Object.hasOwn(previewReasons,k)&&Number.isSafeInteger(n)&&n>0)||
+     parts.reduce((sum,[,n])=>sum+n,0)!==group.review)return "";
+  return parts.sort((a,b)=>b[1]-a[1]).map(([kind,n])=>
+    previewReasons[kind]+" "+n.toLocaleString("ko-KR")+"대").join(" · ");
+}
 function drawClusterDirectory(directory,entry){
   const {clusters,catalog}=entry.result||entry.previous;
   const covered=new Set((clusters||[]).filter(g=>g.kind!=="manual").flatMap(g=>g.controllers||[]));
@@ -9164,12 +9205,20 @@ function drawClusterDirectory(directory,entry){
     // Wait for the off-screen board patch to finish before changing scope.
     queueMicrotask(()=>{if(current()&&autoScopeGeneration!==sessionGeneration)selectOverviewCluster(groups[0].id);});
   }
+  // An incomplete inventory can still have known counts. Do not turn a
+  // pending group or an unavailable inventory into a zero-sized sample.
+  const available=g=>!g.stale&&(g.all>0||g.complete);
+  const comparable=g=>available(g)&&Number.isSafeInteger(g.all)&&
+    [g.review,g.unknown,g.normal].every(n=>Number.isSafeInteger(n)&&n>=0)&&
+    g.review+g.unknown+g.normal===g.all;
+  const maximum=rows.reduce((max,g)=>comparable(g)?Math.max(max,g.review,g.unknown):max,0);
   const header=el("div",null,"cluster-overview-heading");
-  header.append(el("h3","클러스터별 AP 현황"),el("span",entry.result?
-    "클러스터 "+groups.length+"개":"직전 결과 · 갱신 중"));
+  header.append(el("h3","클러스터별 AP 현황"));
+  if(maximum)header.append(el("span","확인 필요 · 판단 불가 비교  0–"+maximum.toLocaleString("ko-KR")+"대","cluster-scale"));
+  header.append(el("span",entry.result?"클러스터 "+groups.length+"개":"직전 결과 · 갱신 중"));
   draft.append(header);
   const columns=[["name","클러스터"],["all","전체 AP"],["review","확인 필요"],
-    ["normal","정상"],["unknown","판단 불가"],["collection","WLC 수집"]];
+    ["unknown","판단 불가"],["normal","정상"],["collection","WLC 수집"]];
   const labels=el("div",null,"cluster-overview-grid cluster-overview-labels");
   labels.setAttribute("aria-hidden","true");
   for(const [,title] of columns)labels.append(el("span",title));
@@ -9194,9 +9243,19 @@ function drawClusterDirectory(directory,entry){
       const cell=el("span",null,"cluster-stat-"+key);
       if(key!=="name")cell.append(el("span",title+" ","cluster-cell-label"));
       const value=key==="name"?name:key==="collection"?collection:
-        group.stale||(!group.all&&!group.complete)?"—":quantity(group[key]);
+        !available(group)?"—":quantity(group[key]);
       description.push(title+" "+(value==="—"?"미확인":value));
       cell.append(document.createTextNode(value));
+      if(key==="name"&&comparable(group)){
+        const text=clusterReasons(group);
+        if(text){
+          cell.append(el("small",text,"cluster-reasons"));
+          description.push("확인 사유 "+text);
+        }
+      }
+      if((key==="review"||key==="unknown")&&comparable(group)&&maximum){
+        cell.append(comparisonBar(group[key],maximum,key==="review"?"bad":"warn"));
+      }
       if(key==="collection"&&partial||key==="unknown"&&group.unknown>0)cell.classList.add("warn");
       if(key==="review"&&group.review>0)cell.classList.add("bad");
       if(key==="normal"&&group.normal>0)cell.classList.add("good");
@@ -9251,7 +9310,7 @@ function overviewApSummary(tile,preview){
         !valid?"AP 자료 확인 필요":empty?"등록된 AP 없음":text;
       target.dataset.tone=!valid?"warn":value>0?tone:"";
     };
-    setCount(card,count,count?"확인 사유 보기":"확인 필요 목록 보기","warn");
+    setCount(card,count,count?"확인 사유 보기":"확인 필요 목록 보기","bad");
     setCount(cards.querySelector('[data-focus-key="overview-normal"]'),summary?.normal,"정상 AP 보기","good");
     setCount(cards.querySelector('[data-focus-key="overview-unknown"]'),unknown,unknown?"자료 부족 원인 보기":"판단 불가 목록 보기","warn");
     if(listing){host.hidden=true;host.replaceChildren();}
@@ -10110,6 +10169,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
   const historyGrades={danger:"위험",watch:"주의",normal_reference:"기준 이내"};
   const historyRank={danger:0,watch:1,normal_reference:2};
   const historyTime=stamp=>new Date((stamp+32400)*1000).toISOString().slice(0,19).replace("T"," ");
+  // Use the classification stored with the sample, never today's display thresholds.
   function historyPoint(key,point,win){
     const node=el("span",null,"history-reading");
     if(!point){node.textContent="—";return node;}
@@ -10119,11 +10179,41 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     const short=historyTime(win.start).slice(0,10)===historyTime(win.end-1).slice(0,10);
     const clock=stamp=>historyTime(stamp).slice(short?11:0,point.end?16:19);
     const when=point.end?clock(point.at)+" ~ "+clock(point.end):clock(point.at);
-    node.append(el("strong",aggregate+name+" "+Number(point.value.toFixed(2))+unit),
-      el("time",when),el("small",historyGrades[point.level]||"당시 기준 미확인"));
+    const value=el("strong",aggregate+name+" "+Number(point.value.toFixed(2))+unit);
+    appendRfBar(value,key,point.value,point.level,"history-percent");
+    node.append(value,el("time",when),el("small",historyGrades[point.level]||"당시 기준 미확인"));
+    const radio=[point.band,Number.isSafeInteger(point.channel)?"CH "+point.channel:""].filter(Boolean);
+    if(radio.length)node.append(el("span",radio.join(" · "),"history-radio"));
     node.dataset.level=point.level||"unknown";
     node.title=[full+" KST",point.controller||"당시 소속 확인 불가",point.band].filter(Boolean).join(" · ");
     return node;
+  }
+
+  // Use the same controls and cells after reflow. Explicit roles keep the
+  // header relationships when the narrow layout turns rows into grids.
+  function historyTable(labels,rows){
+    const wrap=table(labels,rows,false);
+    wrap.classList.add("history-table");
+    const grid=wrap.querySelector("table");
+    grid.setAttribute("role","table");
+    grid.tHead.setAttribute("role","rowgroup");
+    grid.tBodies[0].setAttribute("role","rowgroup");
+    for(const row of grid.rows){
+      row.setAttribute("role","row");
+      for(const cell of row.cells){
+        if(cell.tagName==="TH"){
+          cell.scope="col";
+          cell.setAttribute("role","columnheader");
+        }else{
+          cell.setAttribute("role","cell");
+          const label=el("span",null,"obs-card-label");
+          label.setAttribute("aria-hidden","true");
+          label.dataset.label=labels[cell.cellIndex];
+          cell.prepend(label);
+        }
+      }
+    }
+    return wrap;
   }
 
   function periodComparison(row,win,radioSuffix=""){
@@ -10139,6 +10229,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
           row.identity_mismatch?"당시 AP 미확인":"미측정 · 해당 시각 측정 기록 없음";
         const stamp=el("div");
         stamp.append(el("strong",label));
+        if(current)stamp.append(el("span","비교용","history-reference"));
         const at=point?.at??(side==="at"?win.report_at:null);
         if(Number.isSafeInteger(at))stamp.append(el("small",historyTime(at)));
         if(reason){
@@ -10150,12 +10241,13 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
         const values=historyMetrics.map(([key,,unit])=>{
           const cell=el("span",Number.isFinite(point[key])?point[key]+unit:"미측정");
           const level=point.levels?.[key];
+          appendRfBar(cell,key,point[key],level,"history-percent");
           if(level==="danger"||level==="watch")cell.append(el("small",historyGrades[level]));
           return cell;
         });
         return [stamp,point.channel??"미측정",...values,point.clients==null?"미측정":point.clients+"대"];
       });
-      block.append(table(["측정 시각 (KST)","채널","사용률","간섭률","잡음","단말"],points,false));
+      block.append(historyTable(["측정 시각 (KST)","채널","사용률","간섭률","잡음","단말"],points));
     }
     const peaks=el("div",null,"history-peaks");
     for(const [key] of historyMetrics){
@@ -10310,11 +10402,12 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
         }
         return [button,status,points.childElementCount?points:"—"];
       });
-      const wrap=table(["AP","조회 기간 판정","측정값 · 시각 (KST)"],rows,false);
+      const wrap=historyTable(["AP","조회 기간 판정","측정값 · 시각 (KST)"],rows);
       section.append(wrap);
       const selected=shown.find(ap=>ap.id===position.openId);
       if(selected){
         const tr=el("tr"),td=el("td"),panel=el("section",null,"history-detail");
+        tr.setAttribute("role","row");td.setAttribute("role","cell");
         panel.id=localId("manual-history-detail");
         panel.append(el("h4",selected.label+(event?" · 발생 시각 "+historyTime(win.report_at)+" KST":" · 기간별 측정값")));
         if(event)panel.append(el("p","발생 전·후는 가장 가까운 측정값입니다. 최근 측정값은 조회 기간 판정에 포함하지 않습니다.","obs-note"));

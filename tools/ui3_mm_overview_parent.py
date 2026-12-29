@@ -313,6 +313,13 @@ def verify_demo_telemetry(root, browser, output):
                 expect(choice.locator(".cluster-stat-normal")).to_contain_text(f"{counts[0]-counts[-1]-4}대")
                 expect(choice.locator(".cluster-stat-unknown")).to_contain_text("4대")
                 expect(choice.locator(".cluster-stat-collection")).to_contain_text("4/4대")
+                # Both exception counts share the same absolute scale, not a percentage of APs.
+                for key, expected in (("review",counts[-1]),("unknown",4)):
+                    bar = choice.locator(f".cluster-stat-{key} progress")
+                    expect(bar).to_have_attribute("max","4")
+                    expect(bar).to_have_attribute("value",str(expected))
+                    expect(bar).to_have_attribute("aria-hidden","true")
+                expect(choice.locator(".cluster-reasons")).to_contain_text(f"{counts[-1]}대")
                 with page.expect_response(lambda res: overview(res) and
                         f"rf_group={group_id}" in res.request.post_data_json["source"]) as observed:
                     choice.press("Enter")
