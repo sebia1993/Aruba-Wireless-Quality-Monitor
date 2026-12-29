@@ -54,6 +54,11 @@ def exercise(mode):
                 panel.get_by_label("초기화 범위").select_option(mode.value);panel.get_by_label("백업 여부").select_option("yes")
                 panel.get_by_role("button",name="초기화 미리보기").click()
                 dialog=page.get_by_role("dialog",name="초기화 범위 확인")
+                # The server and this oracle inspect the same isolated inventory.
+                # Wait for the first read to finish before opening the second,
+                # even on Windows runners with slow filesystem checks.
+                expect(panel).to_contain_text("미리보기 확인 완료", timeout=15000)
+                expect(dialog).to_be_visible()
                 from awqm.data_reset import preview
                 from awqm.reset_backup_logical import review_reset_backup_coverage
                 assert plan_owned_files(root,"desktop")==original_inventory, "Reset snapshot was changed by unrelated fixture requests"
