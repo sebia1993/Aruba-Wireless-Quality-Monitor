@@ -200,6 +200,30 @@ class DesktopExitTests(unittest.TestCase):
             self.assertEqual(api.OpenProcess.call_args.args[-1], pid)
             self.assertEqual(handle.Close.call_count, 5)
 
+    def test_recovery_closes_without_an_extra_prompt_only_after_confirmed_exit(self):
+        from struct import pack
+        process, api, events = Mock(), Mock(), Mock()
+        handle = api.OpenProcess.return_value
+        self.gui.FindWindow.return_value = 0
+        with (patch.dict(sys.modules, {"win32process": process, "win32api": api, "win32event": events}),
+              patch.object(sys, "frozen", True, create=True),
+              patch.object(desktop_exit, "_mapping", side_effect=lambda _: nullcontext(pack("<I", 424242))),
+              patch.object(desktop_exit, "_acquire", return_value=nullcontext(True)),
+              patch.object(desktop_exit, "_matches", return_value=True),
+              patch.object(desktop_exit, "confirm_loss", return_value=True) as consent,
+              patch("awqm.internal_diagnostics.record_suppressed_exception")):
+            events.WaitForSingleObject.side_effect = [258, 258, 0]
+            desktop_exit.offer_recovery("owner")
+            consent.assert_called_once_with(0)
+            process.TerminateProcess.assert_called_once_with(handle, 105)
+            events.WaitForSingleObject.assert_called_with(handle, 10000)
+            self.gui.MessageBox.assert_not_called()
+            handle.Close.assert_called_once_with()
+            events.WaitForSingleObject.side_effect = [258, 258, 258]
+            desktop_exit.offer_recovery("owner")
+            self.gui.MessageBox.assert_called_once()
+            self.assertIn("종료 결과를 확인할 수 없습니다", self.gui.MessageBox.call_args.args[1])
+
     def test_native_force_requires_active_delay_and_never_replaces_clean_exit(self):
         state = SimpleNamespace(failed=False, timed_out=False, completed=False)
         remove = Mock()

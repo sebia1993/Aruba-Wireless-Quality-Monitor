@@ -185,7 +185,9 @@ def offer_recovery(owner, window_pid=None, *, original_window=None):
                                        lambda: win32process.TerminateProcess(handle, FORCED_EXIT)):
                         if win32event.WaitForSingleObject(handle, 10000) != 0:
                             raise RuntimeError("desktop exit unconfirmed")
-                        g.MessageBox(0, "AWQM을 종료했습니다. 다시 실행한 뒤 저장 결과를 확인하세요.", title, c.MB_OK)
+                        # Release the singleton immediately. The pre-exit prompt already
+                        # explains how to check for unsaved work on the next launch.
+                        return
                 finally:
                     gate.Close()
             finally:
