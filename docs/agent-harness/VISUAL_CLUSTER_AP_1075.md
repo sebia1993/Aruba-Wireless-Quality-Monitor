@@ -36,3 +36,9 @@ macOS의 Python 3.13과 Chromium 159에서 로컬 서버와 합성 자료만 사
 - 개인 표시 기준과 공통 확인 사유가 다르면 같은 수치에 서로 다른 색이 붙을 수 있었다. 펼친 대역 표에 한해 중립색으로 크기만 보여준다. 개인 설정과 실제 상태 판정은 유지했다. tools.ui3_desktop_investigation을 다시 실행해 같은 AP의 4개 값과 중립 표시를 대조했다.
 - tools.ui3_mobile_observations와 tools.ui3_table_density는 기존 main과 최초 통합본에서 모두 기본 확인 필요 목록이 비어 실패했다. 기존 전체 AP 선택 도구를 호출하고, 현재의 행 간격 버튼을 이용해 글자 크기, 간격 및 재진입 검사를 다시 실행했다. 데스크톱·터치 모의·인증된 웹에서 통과했다.
 - tools.ui3_observation_scope, ui3_applied_filters, ui3_observation_regressions, ui3_incident_rf_filters, ui3_operator_maintenance, regular_connection_browser를 통해 선택 범위, 권한, 이전 필터, 새로고침과 일시정지 후 재진입 경로를 확인했다. 수정 전 후보의 Windows 실행은 중단하고 수정한 통합 커밋으로 전체 검증을 다시 실행한다.
+
+### Windows에서 발견한 설정 초기화 문제
+
+[Windows 실행 52633825201](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/52633825201)에서 전체 알림을 선택해도 저장 전 변경 안내가 나타나지 않았다. 같은 브라우저 검사에서 최초 장비 조회 응답을 보류하니 저장된 값을 읽기 전에 체크박스가 활성화됐고, 이때 체크한 값은 응답 후 사라졌다. awqm/static/devices.html과 devices.js에서 초기 조회와 저장 중에 편집을 잠그고, 현재 저장값을 적용한 뒤 편집할 수 있도록 한다. tools/settings_ap_popup_readiness_browser.py에서 초기 조회를 보류하고, 응답 후에는 편집·저장 실패·취소·재시도와 재실행 후 값을 검증한다. 알림 정책·저장 방식·자동 수집에 변화가 없어야 한다.
+
+수정 전 조회 지연 검사에서 실패를 확인했다. 수정 후 로컬에서 같은 검사를 3회 통과했고 설정 초안, 수집 주기, 개인 기준 브라우저 검사와 관련 단위 테스트 87개도 통과했다. Windows 최종 결과는 아래 검증 사본에 기록한다.

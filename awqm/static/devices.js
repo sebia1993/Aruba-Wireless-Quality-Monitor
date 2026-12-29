@@ -612,6 +612,9 @@ function renderSettingsDraft() {
   const collection = (view === "operations" || (view === "settings" && currentTab === "quality")) && alertsEdited;
   $("settings-draft-actions").hidden = !snapshot || wizardVisible() || !(config || collection);
   $("settings-draft-revert").disabled = busy;
+  // A draft needs the saved value to compare against. Keep the initial
+  // checkbox locked until the first successful read, including retries.
+  $("alerts-enabled").disabled = busy || !snapshot;
   $("save-alerts").disabled = $("cancel-alerts").disabled = busy || !snapshot || !alertsEdited;
   $("settings-draft-save").disabled = busy || !snapshot || (config && snapshot.handoff_pending);
 }
@@ -2038,6 +2041,7 @@ async function refresh() {
     }
     window.awqmSyncRegisteredWlcs?.(data.slots || []);
     if (initial) {
+      $("alerts-save-state").textContent = "";
       const first = data.slots.find(s => s.profile);
       if (!unifiedShell) show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
     }
@@ -2080,7 +2084,7 @@ async function act(data, message, after) {
   auditIncomplete=false;
   ++sequence;
   clearTimeout(pollTimer);
-  const controls = ["alerts-enabled","save-alerts","cancel-alerts","slot","observed-slot"];
+  const controls = ["slot","observed-slot"];
   for(const id of controls) $(id).disabled = true;
   renderControls();
   try {

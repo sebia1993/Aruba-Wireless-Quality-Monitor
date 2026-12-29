@@ -42,14 +42,31 @@ def main():
                 page=browser.new_page()
                 with patch.object(diagnostics,"view",return_value=view), patch.object(
                         diagnostics,"status",side_effect=lambda:{**responses(),"writer_active":True}):
-                    page.goto(url+"#settings="+key)
-                    check(page)
+                    # Opening the tab may win the race against the initial device read.
+                    pending = []
+                    def hold_initial_read(route):
+                        if route.request.post_data_json.get("action") == "read":
+                            pending.append(route)
+                        else:
+                            route.continue_()
+                    page.route("**/api/desktop/devices", hold_initial_read)
+                    with page.expect_request(lambda r: r.url.endswith("/api/desktop/devices")
+                                             and r.method == "POST" and r.post_data_json.get("action") == "read"):
+                        page.goto(url+"#settings="+key)
+                        check(page)
                     draft=page.locator("#alerts-save-state")
                     change=page.get_by_role("checkbox",name="AWQM 전체 알림",exact=True)
                     save=page.locator("#save-alerts")
                     cancel=page.locator("#cancel-alerts")
                     expect(cancel).to_be_disabled()
                     expect(save).to_be_disabled()
+                    expect(change).to_be_disabled()
+                    assert pending, "The initial device read must still be in flight"
+                    for route in pending:
+                        route.continue_()
+                    page.unroute("**/api/desktop/devices", hold_initial_read)
+                    expect(change).to_be_enabled()
+                    expect(change).not_to_be_checked()
                     change.check()
                     expect(draft).to_contain_text("저장하지 않은 변경")
                     with patch.object(devices.profiles,"set_alerts_enabled",side_effect=OSError("synthetic write")):
@@ -74,9 +91,11 @@ def main():
                     previous=stability.configure({"shadow":False},version=initial["version"],**opts)
                     page.reload()
                     check(page)
+                    expect(change).to_be_enabled()
                     expected=stability.configure({"tray":True},version=previous["version"],**opts)
                     page.reload()
                     check(page)
+                    expect(change).to_be_enabled()
                     with stability.read() as tx:
                         assert tx.settings()==expected and not tx.rows("notifications")
                     assert not devices._accept_hang_notice({"kind":"ap_stability"})
@@ -91,6 +110,7 @@ def main():
                     assert not devices._accept_hang_notice(hang)
                     page.reload()
                     check(page)
+                    expect(change).to_be_enabled()
                     expect(page.locator("#alerts-enabled")).not_to_be_checked()
                     with stability.read() as tx:
                         assert tx.settings()==expected and not tx.rows("notifications")
