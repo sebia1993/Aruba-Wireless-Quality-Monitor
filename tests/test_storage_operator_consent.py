@@ -61,29 +61,30 @@ class StorageOperatorConsent(unittest.TestCase):
     def test_missing_backup_volume_does_not_pause_collection_maintenance(self):
         from awqm.maintenance import BackgroundMaintenance
 
-        with TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            store=Store(root/"data")
-            backup=root/"backup"
-            def usage(target):
-                if Path(target).resolve()==backup.resolve():
-                    raise OSError("fixture disconnected volume")
-                return SimpleNamespace(total=1000*10**9,free=120*10**9)
-            worker=Maintenance(store,backup,clock=lambda:day_start("20261221"),
-                               usage=usage,core_only=True,desktop=True)
-            with patch.object(store,"checkpoint_wal",return_value="checkpointed") as checkpoint:
-                state=worker.tick()
-                checkpoint.assert_called_once()
-            self.assertEqual((state["status"],state["disk_level"],state["backup_disk_level"]),
-                             ("ok","warning","unknown"))
-            self.assertEqual((state["data_total_bytes"],state["data_free_bytes"]),(1000*10**9,120*10**9))
-            self.assertIsNone(state["backup_total_bytes"])
-            reader=object.__new__(BackgroundMaintenance)
-            reader.maintenance,reader.last,reader.pending=worker,state,None
-            view=reader.web_status(False,None)
-            self.assertEqual(view["data_total_bytes"],1000*10**9)
-            self.assertIsNone(view["backup_free_bytes"])
-            self.assertNotIn(str(root),repr(view))
+        for free_gb, level in ((120, "normal"), (20, "warning")):
+            with self.subTest(free_gb=free_gb), TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                store=Store(root/"data")
+                backup=root/"backup"
+                def usage(target):
+                    if Path(target).resolve()==backup.resolve():
+                        raise OSError("fixture disconnected volume")
+                    return SimpleNamespace(total=1000*10**9,free=free_gb*10**9)
+                worker=Maintenance(store,backup,clock=lambda:day_start("20261221"),
+                                   usage=usage,core_only=True,desktop=True)
+                with patch.object(store,"checkpoint_wal",return_value="checkpointed") as checkpoint:
+                    state=worker.tick()
+                    checkpoint.assert_called_once()
+                self.assertEqual((state["status"],state["disk_level"],state["backup_disk_level"]),
+                                 ("ok",level,"unknown"))
+                self.assertEqual((state["data_total_bytes"],state["data_free_bytes"]),(1000*10**9,free_gb*10**9))
+                self.assertIsNone(state["backup_total_bytes"])
+                reader=object.__new__(BackgroundMaintenance)
+                reader.maintenance,reader.last,reader.pending=worker,state,None
+                view=reader.web_status(False,None)
+                self.assertEqual(view["data_total_bytes"],1000*10**9)
+                self.assertIsNone(view["backup_free_bytes"])
+                self.assertNotIn(str(root),repr(view))
 
     def test_missing_collection_volume_preserves_state_even_if_backup_has_space(self):
         with TemporaryDirectory() as tmp:
