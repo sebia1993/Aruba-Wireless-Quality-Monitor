@@ -141,9 +141,19 @@ def exercise_cards(root, browser):
                     assert bars.evaluate_all("""bars => bars.every(b => b.max===100 &&
                         b.getAttribute("aria-hidden")==="true" && !b.dataset.tone &&
                         b.parentElement.textContent===b.value+"%")""")
-                for wrap in comparisons.locator(".table-wrap").all():
-                    assert wrap.evaluate("n => n.scrollWidth<=n.clientWidth+1")
-                capture(page,"ap-comparison")
+                handle = page.locator("#operator-drawer-resize")
+                for key, width in ((None,420), ("Home",340), ("End",680)):
+                    if key:
+                        handle.press(key)
+                    expect(handle).to_have_attribute("aria-valuenow",str(width))
+                    sizes = comparisons.locator(".table-wrap").evaluate_all("""wraps => wraps.map(n=>[
+                        n.clientWidth,n.scrollWidth,[...n.querySelectorAll("tbody td")].filter(c=>
+                            c.scrollWidth>c.clientWidth+1 || c.scrollHeight>c.clientHeight+1).length
+                    ])""")
+                    assert len(sizes)==2 and all(0<w and scroll<=w+1 and not clipped
+                                                for w,scroll,clipped in sizes), (width,sizes)
+                    if width == 420:
+                        capture(page,"ap-comparison")
                 page.keyboard.press("Escape")
                 expect(first).to_be_focused()
                 page.locator("[data-ap-review-mode=all]").click()

@@ -1,6 +1,5 @@
 """Synthetic HTTPS browser exercise of AP drawer selection, dismissal and resize."""
-from tools.ui3_routes import open_ap_equipment
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_all_ap, open_ap_equipment, open_ap_mode
 import re
 import time
 from pathlib import Path
@@ -49,6 +48,7 @@ def exercise(pw, output):
                     expect(page.locator("html")).to_have_attribute("data-theme",scheme)
                     page.locator("#nav [data-view=observations]").click()
                     open_ap_mode(page, "ap")
+                    open_all_ap(page)
                     out=page.locator("#detailBody")
                     drawer=page.locator("#detail")
                     handle=page.locator("#operator-drawer-resize")
@@ -86,6 +86,7 @@ def exercise(pw, output):
                         page.reload()
                         if page.locator("#ap-mode-ap").get_attribute("aria-pressed")!="true":
                             open_ap_mode(page, "ap")
+                        open_all_ap(page)
                         open_ap("AP-3F-01")
                         assert round(drawer.bounding_box()["width"])==360
                         handle.dblclick(position={"x":3,"y":40})
@@ -169,6 +170,7 @@ def exercise_scope_and_scroll(pw):
                 login(page,url,"operator")
                 page.locator("#nav [data-view=observations]").click()
                 open_ap_mode(page, "ap")
+                open_all_ap(page)
                 page.locator("#obs-ap-page-size").select_option("50")
                 query=page.locator("#obs-hub-query")
                 query.fill("LAB-KEEP")
