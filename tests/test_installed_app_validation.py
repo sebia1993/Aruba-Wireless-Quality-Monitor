@@ -47,6 +47,18 @@ class UpgradeExitChecks(unittest.TestCase):
                 self.user.PostMessageW.assert_called_once_with(expected, 0x00F5, 0, 0)
                 self.user.PostMessageW.reset_mock()
 
+    def test_recovery_result_clicks_visible_owned_ok_button_only(self):
+        from tools.installed_app_validation import _close_recovery_result
+        self.owner[301] = 999
+        with self.assertRaisesRegex(RuntimeError, "owner"):
+            _close_recovery_result(self.user, self.setup)
+        self.user.PostMessageW.assert_not_called()
+        self.owner[301] = self.setup.pid
+        self.user.IsWindowVisible.side_effect = [False, True, True, True, True]
+        _close_recovery_result(self.user, self.setup)
+        self.user.FindWindowW.assert_called_with("#32770", "AWQM 종료 확인")
+        self.user.PostMessageW.assert_called_once_with(301, 0x00F5, 0, 0)
+
     def test_wrong_owner_default_or_changed_dialog_never_clicks(self):
         from tools.installed_app_validation import _answer_hung_update
         for invalid_owner in self.owner:

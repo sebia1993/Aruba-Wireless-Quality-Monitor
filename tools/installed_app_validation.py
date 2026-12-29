@@ -205,6 +205,36 @@ def _check_update_refusal(entry, user, previous_intact, *, silent):
             setup.wait(timeout=10)
 
 
+def _close_recovery_result(user, helper):
+    """Wait for the actual OK button on the helper's dialog, not just its HWND."""
+    user.GetDlgItem.argtypes = (wintypes.HWND, ctypes.c_int)
+    user.GetDlgItem.restype = wintypes.HWND
+    user.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user.IsWindowEnabled.argtypes = (wintypes.HWND,)
+
+    def ready():
+        if helper.poll() is not None:
+            raise RuntimeError("Helper exited without confirming the recovery result")
+        dialog = user.FindWindowW("#32770", "AWQM 종료 확인")
+        if not dialog:
+            return None
+        button = user.GetDlgItem(dialog, 1)  # IDOK
+        for handle in (dialog, button):
+            if not handle or not user.IsWindowVisible(handle) or not user.IsWindowEnabled(handle):
+                return None
+            owner = wintypes.DWORD()
+            if not user.GetWindowThreadProcessId(handle, ctypes.byref(owner)) or owner.value != helper.pid:
+                raise RuntimeError("Unexpected recovery result owner")
+        kind = ctypes.create_unicode_buffer(64)
+        if not user.GetClassNameW(button, kind, len(kind)) or kind.value != "Button":
+            raise RuntimeError("Unexpected recovery acknowledgment control")
+        return dialog, button
+
+    controls = wait_for("Missing visible recovery result button", ready, timeout=15)
+    if ready() != controls or not user.PostMessageW(controls[1], 0x00F5, 0, 0):  # BM_CLICK
+        raise RuntimeError("Could not acknowledge the verified recovery result")
+
+
 def _exercise_candidate_recovery(application, process, pid, window, user, kernel):
     """Hang only the fixture UI thread and relaunch the exact installed image twice."""
     owner = wintypes.DWORD()
@@ -228,11 +258,19 @@ def _exercise_candidate_recovery(application, process, pid, window, user, kernel
                     if (kernel.WaitForSingleObject(process, 15000) != 0
                             or not kernel.GetExitCodeProcess(process, ctypes.byref(code)) or code.value != 105):
                         raise RuntimeError("The original process did not exit with the expected code")
-                    notice = wait_for("Missing recovery result", lambda: user.FindWindowW("#32770", "AWQM 종료 확인"))
-                    if (not user.GetWindowThreadProcessId(notice, ctypes.byref(owner)) or owner.value != helper.pid
-                            or not user.PostMessageW(notice, 0x0111, 1, 0)):
-                        raise RuntimeError("Could not close the fixture's recovery result")
-                if helper.wait(timeout=15) != 0:
+                    _close_recovery_result(user, helper)
+                try:
+                    result = helper.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    phase = "accepted-result" if allow else "decline"
+                    visible = []
+                    for title in ("AWQM 강제 종료 확인", "AWQM 종료 확인"):
+                        dialog = user.FindWindowW("#32770", title)
+                        if (dialog and user.GetWindowThreadProcessId(dialog, ctypes.byref(owner))
+                                and owner.value == helper.pid and user.IsWindowVisible(dialog)):
+                            visible.append(title)
+                    raise RuntimeError(f"Recovery helper timeout at {phase}, dialogs={visible}") from None
+                if result != 0:
                     raise RuntimeError("Recovery prompt did not close normally")
                 if not allow:
                     intact()
