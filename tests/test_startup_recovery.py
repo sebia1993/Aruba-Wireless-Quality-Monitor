@@ -42,6 +42,40 @@ class StartupRecoveryTests(unittest.TestCase):
         self.assertEqual(self._status()['retry'],0)
         self.assertFalse(self.logins);self._assert_preserved()
 
+    def test_collection_hold_recheck_preserves_receipt_and_requires_write(self):
+        from types import SimpleNamespace
+        space=SimpleNamespace(total=10**12,free=5*10**9)
+        self.monitor.diagnostics._usage=lambda _:space
+        self.assertEqual(self._begin()[0],200)
+        until(lambda:self._status()['phase']=='blocked')
+        original=self._status()
+        self.assertEqual(original['reason'],'disk_protection')
+        for free, level in ((10*10**9,'critical'),(10*10**9+1,'warning')):
+            space.free=free
+            self.assertEqual(self._api('startup_recheck')[0],200)
+            until(lambda:self._status()['preflight'].get('free_bytes')==free)
+            status=self._status()
+            self.assertEqual(status['id'],original['id'])
+            self.assertEqual(status['preflight']['disk'],level)
+            self.assertTrue(status['preflight']['write_pending'])
+            self.assertFalse(self.logins)
+        self._assert_preserved()
+        self.assertEqual(self._begin()[0],200)
+        until(lambda:self._status()['phase']=='complete')
+        self.assertEqual(self.logins,[self.profile])
+
+    def test_unmeasurable_collection_volume_cannot_start(self):
+        from types import SimpleNamespace
+        self.monitor.diagnostics._usage=lambda _:SimpleNamespace(total=1,free=12*10**9)
+        self.assertEqual(self._begin()[0],200)
+        until(lambda:self._status()['phase']=='blocked')
+        result=self._status()
+        self.assertEqual(result['preflight']['disk'],'unknown')
+        self.assertIsNone(result['preflight']['free_bytes'])
+        self.assertEqual(result['reason'],'storage_io_error')
+        self.assertFalse(self.logins)
+        self._assert_preserved()
+
     def test_existing_collection_excludes_pending_registration(self):
         # C's explicit registration confirmation is not implicit header-start
         # authority. Only the one admitted existing device is a startup target.

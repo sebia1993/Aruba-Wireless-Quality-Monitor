@@ -400,7 +400,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
                         raise ExportDenied("local session changed")
                     return self._json(200,result)
                 from .ap_detail_host import USAGE_ROUTES
-                if isinstance(source,str) and (source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply", "/api/operations/data-reset-review", "/api/operations/backup-schedule", "/api/operations/storage-threshold", "/api/operations/manual-backup", "/api/operations/manual-history-review", "/api/operations/backup-location", "/api/operations/collection-location", "/api/operations/observation-restore", "/api/operations/observation-restore-review", "/api/operations/backup-delete")
+                if isinstance(source,str) and (source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply", "/api/operations/data-reset-review", "/api/operations/backup-schedule", "/api/operations/storage-notice", "/api/operations/manual-backup", "/api/operations/manual-history-review", "/api/operations/backup-location", "/api/operations/collection-location", "/api/operations/observation-restore", "/api/operations/observation-restore-review", "/api/operations/backup-delete")
                                                 or source.partition("?")[0] in USAGE_ROUTES
                                                 or source.partition("?")[0] in ("/api/incidents/manual-investigation",
                                                     "/api/incidents/manual-investigation.csv", "/api/incidents/manual-investigation.html")):

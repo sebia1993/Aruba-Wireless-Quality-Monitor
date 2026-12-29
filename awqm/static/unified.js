@@ -2589,11 +2589,15 @@ window.AwqmUnified = (() => {
     definition(dl,"현재 파일 사용량",bytes(info?.used_bytes));
     definition(dl,"남은 디스크",bytes(info?.free_bytes));
     if(info?.volumes){
-      const labels={critical:"용량 보호 기준 도달",limited:"재개 기준 미달",warning:"여유 공간 주의",normal:"용량 정상"};
+      const labels={critical:"용량 보호 기준 도달",limited:"여유 공간 주의",warning:"여유 공간 주의",normal:"용량 정상"};
       for(const [key,name] of [["collection","수집 볼륨"],["backup","백업 볼륨"]]){
         const volume=info.volumes[key];
         if(!volume||volume.state==="unavailable"){definition(dl,name,"측정할 수 없음");continue;}
-        const gb=v=>Number.isFinite(v)?number.format(v/1e9)+" GB":"미측정";
+        const gb=v=>{
+          if(!Number.isFinite(v))return "미측정";
+          const size=v/1e9,rounded=number.format(size);
+          return rounded+" GB"+(key==="collection"&&size>Number(rounded)&&[5,10,20].includes(Number(rounded))?" 초과":"");
+        };
         definition(dl,name,`전체 ${gb(volume.total_bytes)} · 사용 ${gb(volume.used_bytes)} · 여유 ${gb(volume.free_bytes)} (${number.format(volume.free_percent)}%) · ${labels[volume.state]||"미측정"}`);
         if(key==="collection"){
           const state=info.resume_state==="checking_storage"?"보호 중지 유지 · 저장소 복구 확인 대기":
@@ -2772,7 +2776,7 @@ window.AwqmUnified = (() => {
       now-publication.published_at > publication.ttl_seconds)) return unknown;
     const sources = (isDesktop ? local.slots : data?.controllers) || [];
     const control=isDesktop?local.header_control:null;
-    if (control?.tray_paused || control?.individuallyPaused)
+    if ((control?.tray_paused && control.state!=="running") || control?.individuallyPaused)
       return {...paused,caption:control.caption||"전체 수집 일시정지",tone:control.accountRequired?"warn":""};
     if (isDesktop && local.header_control?.state==="no_devices"&&!sources.length)
       return {caption:"등록된 장비 없음",tone:"",issues:[]};
@@ -2780,7 +2784,7 @@ window.AwqmUnified = (() => {
     const active = isDesktop ? sources.filter(row=>row.running) : sources;
     const issues = [];
     for (const row of sources) {
-      if (typeof row.id !== "string" || (isDesktop && (row.isolated||row.collection_paused))) continue;
+      if (typeof row.id !== "string" || (isDesktop && (row.isolated||row.collection_paused||row.tray_paused))) continue;
       const reconnecting = isDesktop ? Boolean(row.retry_at) || row.connection === "재접속 중"
         : row.ssh_connection?.status === "reconnecting";
       const disconnected = isDesktop ? ["연결 끊김","SSH 인증 성공 · 연결 종료","SSH 연결 실패"].includes(row.connection)

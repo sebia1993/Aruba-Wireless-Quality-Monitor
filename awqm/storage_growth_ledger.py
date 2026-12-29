@@ -4,7 +4,7 @@ from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 import sqlite3
 
-from .storage_capacity import CapacityForecast,DailyGrowth,capacity_forecast
+from .storage_capacity import COLLECTION_STOP_BYTES,CapacityForecast,DailyGrowth,capacity_forecast
 
 _KST=timezone(timedelta(hours=9))
 _RING=8
@@ -57,8 +57,7 @@ class StorageGrowthLedger:
             if ((before.st_dev,before.st_ino)!=(after.st_dev,after.st_ino) or type(space.free) is not int
                     or not 0<=space.free<=space.total or owned() is not True):
                 return False
-            from .storage_capacity import stop_floor_bytes
-            if space.free<=stop_floor_bytes(space.total):
+            if space.free<=COLLECTION_STOP_BYTES:
                 return False
             day=datetime.fromtimestamp(now,_KST).date().toordinal()
             with closing(sqlite3.connect(self._verified_path(read_only=False),uri=True,timeout=.1)) as db,db:
@@ -101,7 +100,7 @@ class StorageGrowthLedger:
         except (OSError,OverflowError,ValueError,sqlite3.Error):
             return False
 
-    def forecast(self,root,revision,total,free,*,now,percent=5):
+    def forecast(self,root,revision,total,free,*,now):
         try:
             today=datetime.fromtimestamp(now,_KST).date()
             identity=self._binding(root,revision,total)
@@ -116,7 +115,7 @@ class StorageGrowthLedger:
             for prior, later in zip(rows,rows[1:]):
                 if later[0]-prior[0]==1 and _MIN_DELTA<=later[1]-prior[1]<=_MAX_DELTA:
                     daily.append(DailyGrowth(date.fromordinal(prior[0]),later[2]-prior[2],epoch))
-            return capacity_forecast(total,free,daily,today=today,epoch=epoch,percent=percent)
+            return capacity_forecast(total,free,daily,today=today,epoch=epoch)
         except FileNotFoundError:
             return CapacityForecast("insufficient_samples")
         except (OSError,OverflowError,ValueError,sqlite3.Error):

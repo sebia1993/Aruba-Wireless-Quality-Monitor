@@ -1,5 +1,6 @@
 """Loopback and Chromium verification of separate capacity and actual-state labels."""
 import os
+from contextlib import nullcontext
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,7 +35,11 @@ def main():
         capacity = Capacity(collection, backup_root=backup, usage=usage,growth=ledger,wall_clock=now.timestamp)
         with server(root / "desktop") as (url, key, devices):
             ops = devices.operations
-            capacity.stop_policy=ops.diagnostics.storage_threshold.current
+            legacy = ops.root / "config/storage-stop-percent"
+            legacy.parent.mkdir(parents=True,exist_ok=True)
+            original = b"5 " + b"a"*32 + b"\n"
+            legacy.write_bytes(original)
+            marker = ops.root / "config/collection-space-notice-v1"
             state = {"storage_error": "disk_protection", "writer_active":True,
                      "resume_state":"checking_storage"}
             with (patch.object(ops, "capacity", capacity),
@@ -49,29 +54,53 @@ def main():
                 expect(storage).to_contain_text("용량 보호 기준 도달")
                 expect(storage).to_contain_text("보호 중지 유지 · 저장소 복구 확인 대기")
                 expect(storage).to_contain_text("수집 보호 중지 예상")
-                expect(storage).to_contain_text("약 7일 후 · 2026-12-29")
+                expect(storage).to_contain_text("약 11.5일 후 · 2027-01-02")
                 expect(storage).to_contain_text("디스크 소진 예상")
                 expect(storage).to_contain_text("약 12일 후 · 2027-01-03")
                 expect(storage).to_contain_text("합성 기준 Radio 이력 크기")
                 policy=page.locator("#desktop-storage-threshold")
-                expect(policy.get_by_role("status")).to_contain_text("5% 이하")
-                policy.get_by_label("수집 보호 비율").select_option("7")
-                page.once("dialog",lambda dialog:dialog.dismiss())
-                policy.get_by_role("button",name="중지 기준 저장").click()
-                assert ops.diagnostics.storage_threshold.current()==5
-                page.once("dialog",lambda dialog:dialog.accept())
-                policy.get_by_role("button",name="중지 기준 저장").click()
-                expect(policy.get_by_role("status")).to_contain_text("7% 이하")
-                expect(storage).to_contain_text("약 5일 후 · 2026-12-27")
-                expect(storage).to_contain_text("약 12일 후 · 2027-01-03")
+                for text in ("20 GB 이하", "5 GB 이하", "10 GB를 초과"):
+                    expect(policy).to_contain_text(text)
+                expect(policy.locator("select,input,button")).to_have_count(0)
+                assert not marker.exists()
                 state.update(storage_error=None, resume_state=None)
                 page.reload()
                 data(page)
                 expect(storage).to_contain_text("저장소 열림")
                 expect(storage).to_contain_text("용량 보호 기준 도달")
                 expect(storage).not_to_contain_text("저장소 복구 확인 대기")
+                assert not marker.exists()
+                hosts = ["192.0.2.1"]
+                devices.profiles.configure_shared("fixture","fixture-only-password",False,hosts)
+                devices.monitor.provision_existing_trust(hosts)
+                devices.monitor._owner_factory = nullcontext
+                page.reload()
+                page.locator("#nav [data-view=overview]").click()
+                title=page.locator("#collection-target-title")
+                panel=page.locator("#overview-device-control")
+                expect(panel).to_be_visible()
+                if not panel.evaluate("node=>node.open"):
+                    panel.locator("summary").first.click()
+                title.scroll_into_view_if_needed()
+                notice=page.locator("#collection-space-notice")
+                expect(notice).to_contain_text("기존 비율 설정은 적용되지 않습니다")
+                notice.scroll_into_view_if_needed()
+                expect(notice).to_be_in_viewport()
+                if os.environ.get("AWQM_STORAGE_PROOF"):
+                    page.screenshot(path=os.environ["AWQM_STORAGE_PROOF"],animations="disabled")
+                for _ in range(100):
+                    if marker.exists():
+                        break
+                    page.wait_for_timeout(30)
+                assert marker.exists() and legacy.read_bytes()==original
+                page.reload()
+                expect(panel).to_be_visible()
+                title.scroll_into_view_if_needed()
+                expect(title).to_be_in_viewport()
+                page.wait_for_timeout(250)
+                expect(notice).to_have_count(0)
                 assert not devices.monitor.requests
-    print("desktop storage capacity: Chromium/loopback, independent volumes, measured 7/12-day forecasts, owned recovery state")
+    print("desktop storage capacity: Chromium/loopback, independent volumes, measured 11.5/12-day forecasts, migration notice, owned recovery state")
 
 
 if __name__ == "__main__":

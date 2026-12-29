@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 from contextlib import closing
 
-from .storage import disk_level
+from .storage import disk_level_with_recovery
 
 
 class ClusterTransitionArchive:
@@ -22,6 +22,7 @@ class ClusterTransitionArchive:
             raise ValueError("CL02 archive requires diagnostic store")
         self.store = store
         self._last = None
+        self._level = "unknown"
         with store.lock, store._db(store.root / "core.db") as db:
             db.execute("""CREATE TABLE IF NOT EXISTS cl02_comparison_receipts(
                 digest TEXT PRIMARY KEY, current_end INTEGER NOT NULL,
@@ -64,7 +65,8 @@ class ClusterTransitionArchive:
                     raise ValueError("conflicting CL02 receipt")
             else:
                 space = shutil.disk_usage(self.store.root)
-                if disk_level(space.free, space.total) == "critical":
+                self._level = disk_level_with_recovery(self._level, space.free, space.total)
+                if self._level == "critical":
                     return "disk_protection"
                 if db.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0] >= self.MAX_ROWS:
                     return "capacity_reached"

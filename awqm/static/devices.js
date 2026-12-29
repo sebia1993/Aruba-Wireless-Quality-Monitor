@@ -95,9 +95,9 @@ function identityStatus(slot) {
     : status;
 }
 function syncDeviceMenus() {
-  const devices = snapshot.slots;
-  const names = devices.map(deviceName);
+  const names = snapshot.slots.map(deviceName);
   for (const select of [$("slot"), $("observed-slot"), $("collection-slot"), $("wlc-exception-slot")].filter(Boolean)) {
+    const devices=select.id==="collection-slot"?collectionSlots():snapshot.slots;
     const labels = select.id === "collection-slot" ? devices.map(targetCaption) : names;
     if (!devices.length) {
       if (select.value !== "" || select.options.length !== 1 || select.options[0].text !== "등록된 장비 없음") {
@@ -131,7 +131,7 @@ function desktopFailureText(value) {
   if (!desktopFailureCodes.has(value?.reason)) return "로컬 AWQM에서 요청을 처리할 수 없습니다. (HTTP 503)";
   const message = typeof value.error === "string" && value.error.length <= 240 && /[가-힣]/.test(value.error)
     ? value.error : "로컬 AWQM 상태를 확인하세요.";
-  return message + " (" + value.reason + ")";
+  return value.reason==="disk_protection"?message:message + " (" + value.reason + ")";
 }
 function renderStorageWarning(overviewStorage) {
   const storage = snapshot?.history_storage ?? overviewStorage;
@@ -158,6 +158,11 @@ function renderStorageWarning(overviewStorage) {
 async function api(data, client=false, signal) {
   window.AwqmUnified.assertDesktopRunning();
   if(!token) throw Object.assign(Error("Windows AWQM에서 웹 화면을 다시 여세요."), {sessionClosed:true});
+  if(view==="overview"&&["test_one","retry_collection","collection_focus","pause_wlc","resume_wlc","header_stop_one"].includes(data.action)){
+    const scope=collectionScope();
+    if(scope&&!collectionSlots().some(slot=>slot.id===data.id))throw Error("선택 범위의 장비를 다시 확인하세요.");
+    if(scope)data={...data,collection_scope:scope};
+  }
   let type = "application/json", body = JSON.stringify(data);
   if (data.action === "configure" && new TextEncoder().encode(body).length > 32768) {
     const {hosts, ...header} = data;
@@ -651,10 +656,39 @@ const selectedStarts=new Set();
 let startRevision=null, startPrompt=null, lastControlKey="", pendingStart=false;
 let unconfirmedStart=null, retryPreview=null;
 let selectionInitialized=false, openTargetsOnLoad=false;
+function collectionScope(){return window.awqmCollectionScope?.()||null;}
+function collectionSlots(){
+  const scope=collectionScope();
+  if(!scope)return snapshot?.slots||[];
+  const members=new Set(scope.members);
+  return (snapshot?.slots||[]).filter(row=>members.has(row.id)&&(!scope.controller||scope.controller===row.id));
+}
+let lastCollectionScope=null;
 function selectionKey(){return snapshot?.selection_token||snapshot?.observation_scope_revision;}
+function syncCollectionScope(){
+  const scope=collectionScope(), previous=lastCollectionScope;
+  if(JSON.stringify(previous)===JSON.stringify(scope)||!snapshot)return;
+  // A membership refresh or a return to the whole fleet must not silently
+  // check devices that were outside the previously reviewed selection.
+  const reselect=Boolean(previous&&(!scope||previous.members.length&&
+    scope.primary===previous.primary&&scope.controller===previous.controller));
+  lastCollectionScope=scope;
+  if(!pendingStart&&!unconfirmedStart)$("device-control-result").textContent=reselect?
+    "수집 범위가 변경되었습니다. 수집할 장비를 다시 선택하세요.":"";
+  selectedStarts.clear();
+  selectionInitialized=reselect;
+  closeStartPrompt();
+  closeSelectedRetry();
+  if(view==="overview"){
+    renderControls();
+    syncDeviceMenus();
+  }
+  publishCollection(snapshot);
+}
+if(unifiedShell)window.awqmSyncCollectionScope=syncCollectionScope;
 function selectionMode(){
   if(snapshot.header_control?.tray_paused)return "resume";
-  const defaults=snapshot.slots.filter(s=>eligibleForStart(s)&&!s.registration_review);
+  const defaults=collectionSlots().filter(s=>eligibleForStart(s)&&!s.registration_review);
   return defaults.length===selectedStarts.size&&defaults.every(s=>selectedStarts.has(s.id))?"existing":"selected";
 }
 function closeStartPrompt(){
@@ -672,7 +706,7 @@ function verifiedConnection(slot){
 }
 function deviceControlState(slot){
   if(slot.collection_paused)return "이 장비만 일시정지";
-  if(slot.tray_paused)return "전체 수집 일시정지 · 재개 대상";
+  if(slot.tray_paused)return "일시정지 · 재개 대상";
   if(slot.collection_pending)return "수집 요청 대기";
   if(slot.running){
     if(slot.observed_at&&!slot.stale&&slot.observation==="정상 관측")return "첫 수집 완료 · "+observationText(slot);
@@ -691,6 +725,12 @@ function targetCaption(slot){
   const role=slot.device_role||slot.registration_review?.state?.replace(/^verified_/,"");
   return (name?name+" · ":"")+slot.profile.host+(["wlc","mm"].includes(role)?" · "+role.toUpperCase():"");
 }
+let storageStartBlocked=false;
+if(unifiedShell)window.awqmStorageStartBlocked=blocked=>{
+  if(storageStartBlocked===blocked)return;
+  storageStartBlocked=blocked;
+  if(snapshot&&view==="overview")renderControls();
+};
 function renderDeviceControl(slot,blocked){
   const panel=$("overview-device-control");
   panel.hidden=!slot;
@@ -715,14 +755,15 @@ function renderDeviceControl(slot,blocked){
   }
   startRevision=revision;
   if(view!=="overview")return;
-  const eligible=snapshot.slots.filter(eligibleForStart);
+  const visible=collectionSlots();
+  const eligible=visible.filter(eligibleForStart);
   const valid=new Set(eligible.map(s=>s.id));
   const resume=Boolean(snapshot.header_control?.tray_paused);
-  const individuallyPaused=!resume&&snapshot.slots.every(s=>s.collection_paused);
+  const individuallyPaused=!resume&&visible.every(s=>s.collection_paused);
   if(!selectionInitialized&&!snapshot.testing&&!snapshot.handoff_pending&&!unconfirmedStart){
     selectionInitialized=true;
     if(!resume&&!changed)for(const row of eligible)if(!row.registration_review)selectedStarts.add(row.id);
-    if(!snapshot.slots.some(s=>s.running)&&!panel.open){
+    if(!visible.some(s=>s.running)&&!panel.open){
       panel.dataset.autoOpened="true";
       panel.open=true;
     }
@@ -731,7 +772,7 @@ function renderDeviceControl(slot,blocked){
   // operator checking an individual WLC, a start failure or a pending retry.
   if(panel.dataset.autoOpened&&!busy&&!pendingStart&&!unconfirmedStart&&!startPrompt&&
      !panel.contains(document.activeElement)&&!snapshot.testing&&!snapshot.login_blocked&&
-     snapshot.slots.every(s=>s.running&&!s.collection_paused&&!s.stale&&s.observed_at)){
+     visible.every(s=>s.running&&!s.collection_paused&&!s.stale&&s.observed_at)){
     panel.open=false;
     delete panel.dataset.autoOpened;
   }
@@ -744,9 +785,11 @@ function renderDeviceControl(slot,blocked){
   const hold=$("overview-start-hold");
   const reasons=[];
   if(snapshot.handoff_pending)reasons.push("연결 종료 중에는 로컬 접속을 시작할 수 없습니다.");
-  if(resume)reasons.push("전체 수집이 일시정지됐습니다. 이전에 수집하던 장비 중 재개할 대상만 선택하세요.");
+  if(resume)reasons.push(visible.some(s=>s.tray_paused)?
+    "이전에 수집하던 장비 중 재개할 대상만 선택하세요. 선택하지 않은 장비는 일시정지를 유지합니다.":
+    "다른 범위에 일시정지한 장비가 있습니다. 전체 요약에서 재개 대상을 확인하세요.");
   else if(individuallyPaused)reasons.push("모든 장비가 개별 일시정지 상태입니다. 장비별 작업에서 재개할 장비를 한 대씩 선택하세요.");
-  else if(snapshot.slots.some(s=>s.collection_paused))reasons.push("개별 일시정지한 장비는 장비별 작업에서 한 대씩 재개하세요.");
+  else if(visible.some(s=>s.collection_paused))reasons.push("개별 일시정지한 장비는 장비별 작업에서 한 대씩 재개하세요.");
   if(draining)reasons.push("기존 SSH 연결 종료를 확인한 후 다시 시도하세요.");
   if(snapshot.login_blocked)reasons.push("공통 계정 보호로 추가 로그인을 보류했습니다. 장비 및 계정에서 계정을 점검하고 문제가 있는 장비만 다시 확인하세요.");
   hold.hidden=!reasons.length;
@@ -755,11 +798,11 @@ function renderDeviceControl(slot,blocked){
   blocked=blocked||Boolean(unconfirmedStart);
   $("stop").hidden=!slot.running;
   $("manual-wlc-refresh").hidden=!slot.running||slot.collection_paused;
-  $("retry").hidden=slot.running||slot.collection_paused;
+  $("retry").hidden=slot.running||slot.collection_paused||resume;
   $("open-device-account").disabled=busy||!window.awqmSelectWlcAccount;
   $("open-device-diagnostics").disabled=busy||!window.awqmOpenDiagnostics;
   const options=$("overview-start-options");
-  const rows=snapshot.slots.map(s=>[s.id,targetCaption(s),deviceControlState(s),valid.has(s.id)]);
+  const rows=visible.map(s=>[s.id,targetCaption(s),deviceControlState(s),valid.has(s.id)]);
   const key=JSON.stringify(rows);
   if(key!==lastControlKey){
     const focus=options.contains(document.activeElement)&&document.activeElement.value;
@@ -782,24 +825,29 @@ function renderDeviceControl(slot,blocked){
   const limited=count>20&&selectionMode()!=="existing"&&!allPaused;
   $("collection-targets").hidden=individuallyPaused&&!unconfirmedStart;
   $("collection-target-title").textContent="정기 수집 "+(resume?"재개 ":"")+"대상 선택";
+  const mode=resume?"resume":"start";
+  if($("collection-target-title").dataset.mode!==mode)$("collection-target-title").dataset.mode=mode;
   $("overview-start-options").setAttribute("aria-label",$("collection-target-title").textContent);
   $("overview-start-count").dataset.limited=String(limited);
-  $("overview-start-count").textContent=individuallyPaused?snapshot.slots.length+"대 일시정지 중":
-    (action+" 가능 "+eligible.length+"대 · 선택 "+count+"대")+
+  $("overview-start-count").textContent=individuallyPaused?visible.length+"대 일시정지 중":
+    (action+(storageStartBlocked?" 대상 ":" 가능 ")+eligible.length+"대 · 선택 "+count+"대")+
     (limited?" · 직접 선택은 한 번에 20대까지 가능합니다. 대상을 줄여 주세요.":count>20?" · 기존 대상 전체":
+      storageStartBlocked?" · 화면 위에서 저장 상태를 다시 확인하세요.":
       !resume&&eligible.some(s=>s.registration_review)?" · 새 장비는 직접 선택하세요.":
       !resume&&count&&count===eligible.length?" · 시작 가능한 기존 장비가 모두 선택됐습니다.":"");
   $("start-clear").disabled=blocked||pendingStart||!count;
-  $("start-selected").disabled=blocked||pendingStart||!count||limited;
+  $("start-selected").disabled=blocked||pendingStart||!count||limited||storageStartBlocked;
   $("start-selected").textContent="선택한 "+count+"대 수집 "+action;
 }
 function requestSelectedStart(ids,retry=null){
   if(busy||pendingStart||unconfirmedStart||!snapshot||view!=="overview"||!ids.length||$("start-selected").disabled)return;
-  const rows=ids.map(id=>snapshot.slots.find(s=>s.id===id));
+  const visible=collectionSlots();
+  const rows=ids.map(id=>visible.find(s=>s.id===id));
   if(rows.some(s=>!eligibleForStart(s)))return;
   const request={action:"start_selected",ids,revision:snapshot.observation_scope_revision,
     mode:retry?.mode||selectionMode(),selection_token:snapshot.selection_token,
     request_id:crypto.randomUUID().replaceAll("-","")};
+  if(collectionScope())request.collection_scope=collectionScope();
   if(retry)request.retry_of=retry.previous;
   if(!snapshot.account.has_password&&rows.some(row=>!row.account_exception)){
     startPrompt=request;
@@ -812,6 +860,7 @@ function requestSelectedStart(ids,retry=null){
 }
 async function beginSelectedStart(request){
   if(!request||busy||pendingStart||unconfirmedStart||view!=="overview"||!snapshot||request.revision!==snapshot.observation_scope_revision||
+    JSON.stringify(request.collection_scope||null)!==JSON.stringify(collectionScope())||
     request.selection_token!==snapshot.selection_token||request.ids.length!==selectedStarts.size||
     request.ids.some(id=>!selectedStarts.has(id))||$("start-selected").disabled){
     if(request)delete request.password;
@@ -912,7 +961,8 @@ async function previewSelectedRetry(previous,confirm=false){
        !result.selection_token||result.selection_token!==snapshot.selection_token||
        !["selected","existing","resume"].includes(result.mode))
       throw Error("장비 목록을 새로 확인한 후 다시 시도하세요.");
-    const rows=result.ids.map(id=>snapshot.slots.find(row=>row.id===id));
+    const visible=collectionSlots();
+    const rows=result.ids.map(id=>visible.find(row=>row.id===id));
     if(rows.some(row=>!eligibleForStart(row)))throw Error("장비 상태가 변경됐습니다. 대상을 다시 확인하세요.");
     if(!rows.length){
       note.textContent="처음 선택한 장비 중 지금 다시 시작할 수 있는 장비가 없습니다.";
@@ -967,7 +1017,7 @@ if(unifiedShell)$("content").before($("overview"));
 window.awqmOpenDeviceControl=openDeviceControl;
 window.awqmOpenPausedDevice=()=>{
   if(!snapshot||snapshot.header_control?.tray_paused)return;
-  const target=active()?.collection_paused?active():snapshot.slots.find(s=>s.collection_paused);
+  const target=collectionSlots().find(s=>s.id===selected&&s.collection_paused)||collectionSlots().find(s=>s.collection_paused);
   if(target)openDeviceControl(target.id);
 };
 window.awqmOpenAccountReview=id=>{
@@ -981,7 +1031,7 @@ window.awqmOpenAccountReview=id=>{
 window.awqmOpenCollectionTargets=()=>{
   if(!snapshot){openTargetsOnLoad=true;return;}
   if(!snapshot.slots.length){show("settings");return;}
-  if(!snapshot.header_control?.tray_paused&&snapshot.slots.every(s=>s.collection_paused))
+  if(!snapshot.header_control?.tray_paused&&collectionSlots().every(s=>s.collection_paused))
     return window.awqmOpenPausedDevice();
   if(view!=="overview")show("overview");
   if(view!=="overview")return;
@@ -1066,6 +1116,11 @@ $("recheck-device").onclick=()=>{
 };
 
 function renderControls() {
+  if(view==="overview"&&snapshot&&collectionScope()){
+    const visible=collectionSlots();
+    if(!visible.some(row=>row.id===selected))selected=visible[0]?.id||null;
+    syncDeviceMenus();
+  }
   window.localCapture?.update();
   const blocked = !snapshot || busy || snapshot.handoff_pending;
   // An unconfirmed receipt can arrive before act() finishes refreshing the
@@ -1121,7 +1176,7 @@ function renderControls() {
   pause.hidden=!paused&&!slot?.running;
   pause.classList.toggle("primary",paused);
   pause.textContent=paused?(slot.registration_review?"이 장비 일시정지 해제":"이 장비만 수집 재개"):"이 장비만 수집 일시정지";
-  pause.disabled=pause.hidden||blocked||edited||!slot?.profile||snapshot.testing||Boolean(snapshot.header_control?.tray_paused)||
+  pause.disabled=pause.hidden||blocked||edited||!slot?.profile||snapshot.testing||Boolean(snapshot.header_control?.tray_paused&&!slot?.running)||
     Boolean(paused&&snapshot.login_blocked&&!slot.account_exception);
   const refreshButton=$("manual-wlc-refresh"), statusNode=$("manual-wlc-refresh-status");
   const refresh=slot?.manual_refresh;
@@ -1878,27 +1933,43 @@ function headerState(data) {
   // The badge, notice and available action must describe the same roster.
   // Individually paused WLCs persist in profiles. A tray pause only covers
   // the active targets, and must never unpause a profile.
-  const paused=hc.controllers.filter(c=>c.paused).length;
-  const running=hc.controllers.filter(c=>c.running&&!c.paused).length;
-  const refused=data.slots.find(refusedAccount);
+  const scope=collectionScope(), slots=collectionSlots();
+  const trayCount=slots.filter(s=>s.tray_paused).length;
+  const paused=slots.filter(s=>s.collection_paused||s.tray_paused).length;
+  const running=slots.filter(s=>s.running&&!s.collection_paused&&!s.tray_paused).length;
+  const refused=slots.find(refusedAccount);
   const accountRequired=Boolean(data.login_blocked||refused);
-  const individuallyPaused=paused>0&&paused===hc.device_count&&!hc.tray_paused;
-  const caption=accountRequired?"계정 확인 필요":hc.tray_paused?"전체 수집 일시정지":
+  const individuallyPaused=paused>0&&paused===slots.length&&!hc.tray_paused;
+  const caption=accountRequired?"계정 확인 필요":trayCount&&!running?(scope?trayCount+"대 일시정지 중":"전체 수집 일시정지"):
     individuallyPaused?paused+"대 일시정지 중":
     running?running+"대 수집 중"+(paused?" · "+paused+"대 일시정지":""):
     paused?paused+"대 일시정지 · 나머지 수집 시작 전":"수집 시작 전";
+  const state=!scope||hc.state==="handoff"?hc.state:!slots.length?"unavailable":
+    running||slots.some(s=>s.collection_pending)?"running":"stopped";
   return {
-    state:hc.state, revision:data.observation_scope_revision, has_password:hc.has_password,
+    state, scope, revision:data.observation_scope_revision, has_password:hc.has_password,
     caption,paused,individuallyPaused,accountRequired,accountId:refused?.id,
     selectionToken:data.selection_token,
-    remember:hc.remember, tray_paused:hc.tray_paused,
+    remember:hc.remember, tray_paused:trayCount>0, resumeBlocked:hc.tray_paused&&!trayCount,
     reboot_observation_active:hc.reboot_observation_active,
-    controllers:hc.controllers.map(({id,hostname,running,paused},i)=>({
-      id,hostname,running,paused,
-      review:Boolean(data.slots[i].registration_review),
-      protected:Boolean(data.login_blocked&&!data.slots[i].account_exception)
+    controllers:slots.map(s=>({
+      id:s.id,hostname:s.hostname||s.id,running:s.running,paused:s.collection_paused,
+      trayPaused:s.tray_paused,review:Boolean(s.registration_review),
+      protected:Boolean(data.login_blocked&&!s.account_exception)
     })),
   };
+}
+let collectionSeenAt=0;
+function publishCollection(data){
+    publishOperatorLocal({
+      seenAt:collectionSeenAt, interval:data.interval,
+      header_control:headerState(data),
+      handoff:data.handoff_pending === true,
+      testing:data.testing === true,
+      slots:collectionSlots().map(({id,running,stale,connection,observed_at,current_command,retry_at,next_poll_at,can_start,isolated,last_transport_failure_at,collection_paused,tray_paused})=>({
+        id,running,stale,connection,observed_at,current_command:Boolean(current_command),retry_at,next_poll_at,can_start,isolated,last_transport_failure_at,collection_paused,tray_paused
+      })),
+    });
 }
 async function refresh() {
   if(desktopStopping)return;
@@ -1949,15 +2020,8 @@ async function refresh() {
     firstSetup=!data.slots.length;
     if(firstSetup&&!initial&&!edited)wizardStep=1;
     if(registrationReceipt && registrationReceipt.revision!==data.observation_scope_revision)registrationReceipt=null;
-    publishOperatorLocal({
-      seenAt:Date.now()/1000, interval:data.interval,
-      header_control:headerState(data),
-      handoff:data.handoff_pending === true,
-      testing:data.testing === true,
-      slots:data.slots.map(({id,running,stale,connection,observed_at,current_command,retry_at,next_poll_at,can_start,isolated,last_transport_failure_at,collection_paused})=>({
-        id,running,stale,connection,observed_at,current_command:Boolean(current_command),retry_at,next_poll_at,can_start,isolated,last_transport_failure_at,collection_paused
-      })),
-    });
+    collectionSeenAt=Date.now()/1000;
+    publishCollection(data);
     const priorSelected=data.slots.some(s=>s.id===selected);
     const firstReview=unifiedShell&&view==="settings"&&!priorSelected?
       data.slots.find(needsRegistrationAttention):null;

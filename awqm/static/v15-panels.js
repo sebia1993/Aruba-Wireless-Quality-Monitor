@@ -907,7 +907,10 @@ window.AwqmV15Panels = (() => {
     if (headerPending) throw Error("요청 처리 중입니다.");
     headerPending = true;
     try {
-      const result=await window.awqmDeviceApi({...data, header_revision:hc.revision});
+      if(JSON.stringify(hc.scope||null)!==JSON.stringify(window.awqmCollectionScope?.()||null))
+        throw Error("조회 범위가 변경되었습니다. 장비를 다시 확인하세요.");
+      if(hc.scope)data={...data,collection_scope:hc.scope};
+      const result=await window.awqmDeviceApi({...data, header_revision:hc.revision,selection_token:hc.selectionToken});
       return result;
     } finally {
       try { await window.awqmRefreshDevices();void pollStartup(true); }
@@ -976,15 +979,48 @@ window.AwqmV15Panels = (() => {
   }
   function paintStartup(){
     if(!startupHost||!startupReceipt)return;
-    const r=startupReceipt,p=r.preflight||{},phase=r.phase;
+    const p=startupReceipt.preflight||{},phase=startupReceipt.phase;
+    const storageFailure=phase==="blocked"&&(startupReceipt.reason==="disk_protection"||startupReceipt.reason?.startsWith("storage_"));
+    const scope=startupOpts?.headerControl?.scope;
+    const outside=scope&&startupReceipt.targets?.some(row=>!scope.members.includes(row.id)||(scope.controller&&scope.controller!==row.id));
+    // Disk protection is shared across scopes. Never offer another scope's
+    // device list or retry controls when checking the shared drive.
+    const r=outside&&storageFailure?{...startupReceipt,targets:[],selected:false,events:[]}:startupReceipt;
     const action=document.getElementById("header-collection-action");
     if(action?.dataset.collectionAction==="start")action.disabled=headerPending||Boolean(startupActive());
+    if(outside&&!storageFailure){
+      window.awqmStorageStartBlocked?.(false);
+      // A previous or concurrent request can cover other clusters. Neither
+      // cancel it nor suggest a broader retry inside the current scope.
+      startupHost.hidden=!startupActive()||startupUnavailable(startupOpts);
+      if(!startupHost.hidden&&startupPaintKey!=="other-scope"){
+        startupHost.replaceChildren(el("p","다른 범위에서 수집을 시작하고 있습니다. 전체 요약에서 진행 상태를 확인하세요."));
+        startupPaintKey="other-scope";
+      }
+      return;
+    }
     startupHost.hidden=Boolean(startupOpts?.expired||startupOpts?.hidden||startupOpts?.kioskActive||startupOpts?.view==="noc"||
       (startupOpts?.view!=="overview"&&!startupActive()&&phase!=="blocked"));
     if(startupHost.hidden)return;
     const otherRequest=Boolean(selectedAttempt&&r.id&&selectedAttempt!==r.id);
-    const diskWarning={warning:"저장 공간이 줄어들고 있습니다.",limited:"저장 공간이 부족합니다.",critical:"저장 공간 보호 기준에 도달했습니다."}[p.disk];
-    const readinessWarning=p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local);
+    const showSpace=["ready","preflight"].includes(phase)||storageFailure;
+    const measured=Number.isFinite(p.free_bytes)&&["normal","warning","limited","critical"].includes(p.disk);
+    const spaceUnknown=p.storage!=="accessible"||!measured;
+    const cannotStart=showSpace&&(spaceUnknown||p.disk==="critical");
+    if(phase!=="checking"&&phase!=="preflight"&&!p.checking)window.awqmStorageStartBlocked?.(cannotStart);
+    const storageHold=cannotStart||p.write_pending;
+    const readinessWarning=storageHold||!["available","active"].includes(p.local);
+    const gb=p.free_bytes/1e9;
+    const rounded=Number(gb.toFixed(1));
+    const remaining=measured?(gb>rounded&&[5,10,20].includes(rounded)?rounded+" GB 초과":gb.toFixed(1)+" GB"):"미확인";
+    let diskWarning="";
+    if(showSpace&&!p.checking){
+      if(spaceUnknown)diskWarning="저장 경로나 여유 공간을 확인할 수 없습니다. 드라이브 연결과 쓰기 권한을 확인하세요.";
+      else if(p.disk==="critical")diskWarning="여유 공간 "+remaining+" · "+
+        (p.protected||r.reason==="disk_protection"?"수집 보호 중지 상태입니다. 10 GB를 초과하도록 공간을 확보한 뒤 저장 상태를 다시 확인하세요.":
+          "5 GB 이하로 수집을 시작할 수 없습니다. 5 GB를 초과하도록 공간을 확보한 뒤 저장 상태를 다시 확인하세요.");
+      else if(["warning","limited"].includes(p.disk))diskWarning="여유 공간 "+remaining+" · 20 GB 이하 주의 · 5 GB 이하에서 수집을 중지합니다.";
+    }
     const key=JSON.stringify([r.id,phase,r.reason,r.retry,r.targets,r.events,p,startupOpts?.headerControl?.state,otherRequest]);
     const elapsed=startupHost.querySelector('[data-startup-elapsed]');if(elapsed)elapsed.textContent=`경과 ${r.elapsed||0}초`;
     if(key===startupPaintKey)return;
@@ -996,7 +1032,26 @@ window.AwqmV15Panels = (() => {
     startupHost.dataset.phase=phase;
     const headline=el("div",null,"startup-header");title.setAttribute("role","status");headline.append(title);
     const children=[headline];
-    if(["ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"}`));
+    if(showSpace){
+      if(p.checking)children.push(el("p","저장 상태 확인 중"));
+      else if(!spaceUnknown&&p.disk!=="critical"){
+        const writeCheck=p.write_pending||storageFailure?"수집을 다시 시작할 때 저장소 쓰기 상태를 확인합니다.":"수집 시작 시 저장소 쓰기 상태를 확인합니다.";
+        children.push(el("p",(diskWarning?"":"여유 공간 "+remaining+" · ")+writeCheck));
+      }
+      if(!["available","active"].includes(p.local))children.push(el("p","로컬 수집 확인 필요"));
+      if(phase!=="preflight"&&(storageFailure||storageHold||diskWarning)){
+        const recheck=btn("저장 상태 다시 확인",async()=>{
+          recheck.disabled=true;
+          const epoch=++startupEpoch;
+          try{
+            const result=await window.awqmDeviceApi({action:"startup_recheck"});
+            if(epoch===startupEpoch){startupReceipt=result.startup;paintStartup();}
+          }finally{if(recheck.isConnected)recheck.disabled=false;}
+        });
+        recheck.disabled=Boolean(p.checking);
+        children.push(recheck);
+      }
+    }
     if(startupActive()){
       const cancel=btn(phase==="recovering"?"자동 복구 취소":"시작 취소",async()=>{cancel.disabled=true;++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_cancel",request_id:r.id});startupReceipt=result.startup;paintStartup();await pollStartup(true);});cancel.disabled=phase==="cancelling";headline.append(cancel);
       const e=el("span",`경과 ${r.elapsed||0}초`);e.dataset.startupElapsed="";headline.append(e);
@@ -1006,14 +1061,16 @@ window.AwqmV15Panels = (() => {
       if(phase==="database")children.push(el("p","기존 이력 DB를 검사하고 있습니다. 검사가 끝나면 장비 인증을 시작합니다."));
       if(phase==="recovering")children.push(el("p",`${r.retry} / ${r.max_retries}회 재시도 중 · 잠금 해제 후 DB와 권한을 다시 확인합니다. storage_locked`));
     }
-    if(r.reason)children.push(el("p",startupReason[r.reason]||"현재 단계와 오류 코드, 저장소 및 수집 상태를 확인하세요."));
+    if(r.reason&&!(storageFailure&&p.rechecked)&&!(r.reason==="disk_protection"&&p.disk==="critical"))
+      children.push(el("p",startupReason[r.reason]||"현재 단계와 오류 코드, 저장소 및 수집 상태를 확인하세요."));
     if(phase==="blocked"){
-      children.push(el("p",`${r.reason} · 발생 시각 ${kstTime(r.failure_at||r.at)} · 중단 단계 ${startupPhases[r.blocked_stage]||"확인 필요"} · 재시도 ${r.retry}/${r.max_retries}`));
+      const reason=r.reason==="disk_protection"?"저장 공간 보호 중지":r.reason;
+      children.push(el("p",`${reason} · 발생 시각 ${kstTime(r.failure_at||r.at)} · 중단 단계 ${startupPhases[r.blocked_stage]||"확인 필요"} · 재시도 ${r.retry}/${r.max_retries}`));
       const recoverable={storage_locked:"다시 시작할 대상 확인",storage_check_timeout:"다시 시작할 대상 확인",owner_active:"상태 다시 확인",owner_unavailable:"상태 다시 확인",service_active:"상태 다시 확인",service_unknown:"상태 다시 확인",close_unconfirmed:"상태 다시 확인"};
-      if(r.selected){
+      if(r.selected&&!cannotStart){
         // A blocked selection must be checked against its original target set.
         children.push(btn(otherRequest?"다른 요청의 장비 확인":"선택한 장비 다시 확인",()=>window.awqmPreviewSelectedRetry?.(r.id)));
-      }else if(recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
+      }else if(!outside&&recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
         if(recoverable[r.reason]==="상태 다시 확인"){
           ++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_recheck"});startupReceipt=result.startup;paintStartup();
         }else document.getElementById("header-collection-action")?.click();
@@ -1041,7 +1098,7 @@ window.AwqmV15Panels = (() => {
       startupHost.replaceChildren(details);
     }else startupHost.replaceChildren(...children);
     if(diskWarning){
-      const warning=el("p","시작 전 확인 · "+diskWarning+" 여유 공간을 확인하세요.","operator-collection-alert");
+      const warning=el("p",diskWarning,"operator-collection-alert");
       warning.setAttribute("role","status");
       startupHost.prepend(warning);
     }
@@ -1078,7 +1135,7 @@ window.AwqmV15Panels = (() => {
     if(desktopHost&&hc)syncStartup(host,opts);
     else if(desktopHost){startupOpts={...opts,hidden:true};++startupEpoch;if(startupHost)startupHost.hidden=true;}
     const state = hc?.state;
-    const key = desktopHost ? JSON.stringify(hc) : "service-admin";
+    const key = desktopHost ? JSON.stringify([hc,opts.allowStopAll]) : "service-admin";
     host.hidden = false;
     if (controlKeys.get(host) === key && host.firstElementChild) return;
     closeHeaderPopover();
@@ -1104,6 +1161,14 @@ window.AwqmV15Panels = (() => {
       return;
     }
 
+    if(state==="unavailable"){
+      const wait=btn("소속 확인 필요",null,"v15-header-btn");
+      wait.id="header-collection-action";
+      wait.disabled=true;
+      wait.title="선택한 범위의 장비를 확인할 수 없습니다. 전체 요약에서 수집 대상을 확인하세요.";
+      host.replaceChildren(wait);
+      return;
+    }
     if (state === "handoff") {
       const waitBtn = btn("수집 연결 종료 중", null, "v15-header-btn");
       waitBtn.id = "header-collection-action";
@@ -1139,6 +1204,7 @@ window.AwqmV15Panels = (() => {
       const manage=manageButton(hc.paused?"장비별 관리":"일시정지");
       manage.id="header-collection-action";
       host.replaceChildren(manage);
+      if(hc.tray_paused)host.append(btn("수집 재개",()=>window.awqmOpenCollectionTargets?.(),"v15-header-btn primary"));
       return;
     }
 
@@ -1157,6 +1223,7 @@ window.AwqmV15Panels = (() => {
     startBtn.dataset.collectionAction="start";
     startBtn.disabled=headerPending||Boolean(startupActive());
     host.replaceChildren(startBtn);
+    if(hc.tray_paused&&opts.allowStopAll)host.append(manageButton("장비별 관리"));
   }
 
   function openStopPopover(anchorBtn, hc, opts) {
@@ -1218,7 +1285,16 @@ window.AwqmV15Panels = (() => {
     const ctrlList = el("ul", null, "v15-header-wlc-list");
     for (const c of hc?.controllers || []) {
       const li = el("li");
-      li.append(el("span", `${c.hostname || c.id} (${c.paused ? "일시정지" : c.running ? "수집 중" : "대기"}) `));
+      li.dataset.controller = c.id;
+      li.append(el("span", `${c.hostname || c.id} (${c.paused||c.trayPaused ? "일시정지" : c.running ? "수집 중" : "대기"}) `));
+      if(!c.running&&!c.paused){
+        if(c.trayPaused)li.append(btn("재개 대상 선택",()=>{
+          closeHeaderPopover(anchorBtn);
+          window.awqmOpenCollectionTargets?.();
+        }));
+        ctrlList.append(li);
+        continue;
+      }
       const actBtn = btn(c.paused ? (c.review?"일시정지 해제":"재개") : "일시정지", async () => {
         if (!c.paused && rebootConfirm && !rebootConfirm.checked) {
           status.textContent = "재부팅 관찰 경고 확인란에 체크하세요.";
@@ -1241,10 +1317,9 @@ window.AwqmV15Panels = (() => {
           actBtn.disabled = false;
         }
       });
-      li.dataset.controller = c.id;
-      if(c.paused&&c.protected){
+      if(c.paused&&(c.protected||hc.tray_paused||hc.resumeBlocked)){
         actBtn.disabled=true;
-        li.append(el("span","계정 확인 필요"));
+        li.append(el("span",c.protected?"계정 확인 필요":"트레이에서 일시정지한 장비를 먼저 재개하세요."));
       }
       li.append(actBtn);
       if (c.running) {
@@ -1275,7 +1350,8 @@ window.AwqmV15Panels = (() => {
     }
 
     const footer = el("div", null, "panel-tools");
-    footer.append(stopAllBtn, btn("닫기", () => closeHeaderPopover(anchorBtn)));
+    if(opts.allowStopAll&&!hc.scope)footer.append(stopAllBtn);
+    footer.append(btn("닫기", () => closeHeaderPopover(anchorBtn)));
     pop.append(status, ctrlList, footer, maintLink);
 
     const rect = anchorBtn.getBoundingClientRect();

@@ -93,7 +93,8 @@ class StorageResumeTests(TestCase):
             policy.configure(owner,True,approved=True)
             receipt=object()
             policy.protect(owner,active,storage_receipt=receipt)
-            for invalid in (replace(ready,free=10_000_000_000),replace(ready,total=110_000_000_000),
+            self.assertTrue(replace(ready,free=10_000_000_001,total=1_000_000_000_000).ready())
+            for invalid in (replace(ready,free=10_000_000_000),replace(ready,total=ready.free-1),
                             replace(ready,writable=False),replace(ready,replay_complete=False),
                             replace(ready,pending_writes=1),replace(ready,pending_writes=False)):
                 self.assertFalse(policy.admit(owner,active,invalid,storage_receipt=receipt))

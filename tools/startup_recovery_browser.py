@@ -70,6 +70,61 @@ def verify_space_warning(browser):
         test.doCleanups()
 
 
+def verify_space_recheck(browser, output):
+    test=StartupRecoveryTests();test.setUp()
+    page=browser.new_page(viewport={"width":1366,"height":920})
+    try:
+        space=SimpleNamespace(total=10**12,free=5*10**9)
+        test.monitor.diagnostics._usage=lambda _:space
+        page.goto(f"http://127.0.0.1:{test.port}/#settings={test.token}")
+        panel=page.locator("#startup-recovery-panel")
+        recheck=panel.get_by_role("button",name="저장 상태 다시 확인")
+        start=page.locator("#start-selected")
+        expect(panel).to_contain_text("5 GB 이하로 수집을 시작할 수 없습니다")
+        expect(panel).to_contain_text("5 GB를 초과하도록")
+        expect(panel).not_to_contain_text("10 GB를 초과하도록")
+        expect(panel).not_to_contain_text("로컬 수집 가능")
+        expect(start).to_be_disabled()
+        expect(page.locator("#overview-start-count")).not_to_contain_text("시작 가능")
+        if output:page.screenshot(path=output/"storage-hold.png")
+        space.free=space.total+1
+        recheck.click()
+        expect(panel).to_contain_text("저장 경로나 여유 공간을 확인할 수 없습니다")
+        expect(start).to_be_disabled()
+        space.free=40*10**9
+        recheck.click()
+        expect(panel).to_contain_text("정기 수집 준비 완료")
+        expect(start).to_be_enabled()
+        # Capacity can fall between preview and an actual start. No login
+        # occurs, and a fresh measurement does not orphan the selection.
+        space.free=5*10**9
+        start.click()
+        expect(panel).to_contain_text("저장 공간 보호 중지")
+        expect(panel).to_contain_text("10 GB를 초과하도록")
+        assert "disk_protection" not in panel.inner_text()
+        expect(start).to_be_disabled()
+        space.free=10*10**9
+        recheck.click()
+        expect(panel).to_contain_text("수집 보호 중지 상태입니다")
+        expect(start).to_be_disabled()
+        space.free=10*10**9+1
+        recheck.click()
+        expect(panel).to_contain_text("10 GB 초과")
+        expect(panel).to_contain_text("수집을 다시 시작할 때 저장소 쓰기 상태를 확인합니다")
+        panel.get_by_role("button",name="선택한 장비 다시 확인").click()
+        retry=page.locator("#selected-recovery")
+        expect(retry.locator("li")).to_have_count(1)
+        expect(retry.locator("li")).to_contain_text(test.profile.host)
+        assert not test.logins
+        retry.get_by_role("button",name="1대 수집 다시 시작").click()
+        expect(panel).to_contain_text("첫 수집 완료 1/1대",timeout=10000)
+        assert len(test.logins)==1
+        test._assert_preserved()
+    finally:
+        page.close()
+        test.doCleanups()
+
+
 def verify_unknown_service(browser):
     from contextlib import contextmanager
     from awqm.collection_owner import CollectionBusy
@@ -156,6 +211,7 @@ def verify_polling_cadence(browser):
 def verify(browser,output=None):
     verify_startup_capability(browser)
     verify_space_warning(browser)
+    verify_space_recheck(browser,output)
     verify_unknown_service(browser)
     verify_polling_cadence(browser)
     test=StartupRecoveryTests();test.setUp()

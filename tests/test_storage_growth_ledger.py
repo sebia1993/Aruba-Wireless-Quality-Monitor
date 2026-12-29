@@ -27,7 +27,7 @@ class StorageGrowthLedgerTest(TestCase):
                 now=stamp,owned=lambda:True))
         last=(now+timedelta(days=7)).timestamp()
         restored=StorageGrowthLedger(root).forecast(disk,0,total,last_free,now=last)
-        self.assertEqual((restored.samples,restored.stop_after_days,restored.full_after_days),(7,7,12))
+        self.assertEqual((restored.samples,restored.stop_after_days,restored.full_after_days),(7,11.5,12))
         backup=root/"backup"
         backup.mkdir()
         panel=Capacity(disk,backup_root=backup,growth=ledger,wall_clock=lambda:last,
@@ -35,7 +35,7 @@ class StorageGrowthLedgerTest(TestCase):
                                                 free=last_free if path==disk else last_free*2))
         display=panel.report(4000,show_path=True)
         self.assertEqual(display["volumes"]["backup"]["total_bytes"],total*2)
-        self.assertEqual(display["collection_forecast"]["stop_on"],"2026-12-15")
+        self.assertEqual(display["collection_forecast"]["stop_on"],"2026-12-19")
         self.assertEqual(display["collection_forecast"]["full_on"],"2026-12-20")
         self.assertNotIn("collection_forecast",panel.report(4000,show_path=False))
         self.assertEqual(ledger.forecast(disk,1,total,last_free,now=last).reason,"insufficient_samples")

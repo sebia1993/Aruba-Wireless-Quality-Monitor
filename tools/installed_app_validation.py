@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 import re
 import sqlite3
 import secrets
+import socket
 import struct
 import uuid
 import sys
@@ -145,6 +147,133 @@ def pause_fixture_gui(kernel, stack, thread_id, pid, process):
         raise RuntimeError("Fixture GUI thread was already suspended")
 
 
+def _answer_hung_update(user, setup, previous_intact, *, approve, title="AWQM 업데이트 · 강제 종료 확인"):
+    """Click only the expected process's native Yes/No dialog on a disposable desktop."""
+    user.GetDlgItem.argtypes = (wintypes.HWND, ctypes.c_int)
+    user.GetDlgItem.restype = wintypes.HWND
+    user.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user.IsWindowEnabled.argtypes = (wintypes.HWND,)
+    user.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                         wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
+    user.SendMessageTimeoutW.restype = wintypes.LPARAM
+
+    def owned(handle, kind):
+        pid = wintypes.DWORD()
+        name = ctypes.create_unicode_buffer(64)
+        return (handle and user.GetWindowThreadProcessId(handle, ctypes.byref(pid)) and pid.value == setup.pid
+                and user.GetClassNameW(handle, name, len(name)) and name.value == kind
+                and user.IsWindowVisible(handle) and user.IsWindowEnabled(handle))
+
+    def prompt():
+        if setup.poll() is not None:
+            raise RuntimeError("Installer exited without a force confirmation")
+        dialog = user.FindWindowW("#32770", title)
+        if not dialog or not user.IsWindowVisible(dialog):
+            return None
+        if not owned(dialog, "#32770"):
+            raise RuntimeError("Unexpected update dialog owner")
+        yes, no = user.GetDlgItem(dialog, 6), user.GetDlgItem(dialog, 7)
+        if not owned(yes, "Button") or not owned(no, "Button") or yes == no:
+            raise RuntimeError("Missing or unexpected update controls")
+        # DM_GETDEFID must report DC_HASDEFID with IDNO. Do not depend on
+        # the localized button caption, focus, keyboard layout or Enter key.
+        default = ctypes.c_size_t()
+        if (not user.SendMessageTimeoutW(dialog, 0x0400, 0, 0, 0x0002, 1000, ctypes.byref(default))
+                or default.value != 0x534B0007):
+            raise RuntimeError("Update confirmation did not default to No")
+        return dialog, yes, no
+
+    expected = wait_for("Missing installer force confirmation", prompt, timeout=90)
+    previous_intact()
+    if prompt() != expected or not user.PostMessageW(expected[1 if approve else 2], 0x00F5, 0, 0):  # BM_CLICK
+        raise RuntimeError("Could not answer the verified installer confirmation")
+
+
+def _check_update_refusal(entry, user, previous_intact, *, silent):
+    """A silent setup and an explicit No must leave the same old process and files."""
+    started = time.monotonic()
+    setup = subprocess.Popen([entry, "/VERYSILENT", "/SUPPRESSMSGBOXES"] if silent else [entry])
+    try:
+        if not silent:
+            _answer_hung_update(user, setup, previous_intact, approve=False)
+        if setup.wait(timeout=90 if silent else 15) != 1 or time.monotonic()-started < 4.5:
+            raise RuntimeError("Update did not abort after waiting for the unresponsive desktop")
+        previous_intact()
+    finally:
+        if setup.poll() is None:
+            setup.terminate()
+            setup.wait(timeout=10)
+
+
+def _exercise_candidate_recovery(application, process, pid, window, user, kernel):
+    """Hang only the fixture UI thread and relaunch the exact installed image twice."""
+    owner = wintypes.DWORD()
+    hwnd = window()
+    thread = user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+    if not thread or owner.value != pid:
+        raise RuntimeError("Lost the fixture application before the recovery trial")
+
+    def intact():
+        if window() != hwnd or kernel.WaitForSingleObject(process, 0) != 0x102:
+            raise RuntimeError("Desktop exited before affirmative consent")
+
+    with ExitStack() as stack:
+        pause_fixture_gui(kernel, stack, thread, pid, process)
+        for allow in (False, True):
+            helper = subprocess.Popen([application])
+            try:
+                _answer_hung_update(user, helper, intact, approve=allow, title="AWQM 강제 종료 확인")
+                if allow:
+                    code = wintypes.DWORD()
+                    if (kernel.WaitForSingleObject(process, 15000) != 0
+                            or not kernel.GetExitCodeProcess(process, ctypes.byref(code)) or code.value != 105):
+                        raise RuntimeError("The original process did not exit with the expected code")
+                    notice = wait_for("Missing recovery result", lambda: user.FindWindowW("#32770", "AWQM 종료 확인"))
+                    if (not user.GetWindowThreadProcessId(notice, ctypes.byref(owner)) or owner.value != helper.pid
+                            or not user.PostMessageW(notice, 0x0111, 1, 0)):
+                        raise RuntimeError("Could not close the fixture's recovery result")
+                if helper.wait(timeout=15) != 0:
+                    raise RuntimeError("Recovery prompt did not close normally")
+                if not allow:
+                    intact()
+            finally:
+                if helper.poll() is None:
+                    helper.terminate()
+                    helper.wait(timeout=10)
+
+
+def _desktop_mutex_present():
+    kernel, _, _, token, _ = _probe_uninstall_native()
+    name = "Local\\AWQM.Desktop." + token(kernel.GetCurrentProcess())["user"]
+    ctypes.set_last_error(0)
+    handle = kernel.OpenMutexW(0x00100000, False, name)
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == 2:  # ERROR_FILE_NOT_FOUND
+            return False
+        raise ctypes.WinError(error)
+    kernel.CloseHandle(handle)
+    return True
+
+
+def _verify_closed_candidate(port, window):
+    if window() or _desktop_mutex_present():
+        raise RuntimeError("Installed candidate retained its desktop window or singleton")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(5)
+        if probe.connect_ex(("127.0.0.1", port)) not in (errno.ECONNREFUSED, 10061):
+            raise RuntimeError("Loopback dashboard port closure not confirmed")
+
+
+def _check_released_databases(*databases):
+    """Check the exact existing settings/history files without writing any rows."""
+    for path in databases:
+        with closing(sqlite3.connect(path.resolve(strict=True).as_uri()+"?mode=rw", uri=True, timeout=0)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise RuntimeError("Installed candidate left an inconsistent database")
+            db.rollback()
+
 
 def close_validated_desktop(window,owner_of,post_exit,wait_process,*,owner,callback_can_exit,
                             window_error,clock=time.monotonic):
@@ -174,7 +303,7 @@ def close_validated_desktop(window,owner_of,post_exit,wait_process,*,owner,callb
 
 def validate(entry, application, *, installer=False, repeat=False, expected_profile=None,
              legacy_baseline=False, progress=lambda phase: None, check_dashboard=check_live_dashboard,
-             while_running=None, replacing=None, unresponsive=False):
+             while_running=None, replacing=None, unresponsive=False, recovery_trial=False):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -198,14 +327,17 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
     def installed_snapshot():
         return tuple((p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
                      for p in (application, application.with_name("VERSION.txt")))
-    before = installed_snapshot() if repeat else None
+    before = installed_snapshot() if repeat or unresponsive else None
     if replacing:
         old_pid, old_process = replacing
         owner = wintypes.DWORD()
-        thread_id = user32.GetWindowThreadProcessId(window(), ctypes.byref(owner))
+        old_hwnd = window()
+        thread_id = user32.GetWindowThreadProcessId(old_hwnd, ctypes.byref(owner))
         if (not installer or not thread_id or owner.value != old_pid
                 or kernel.WaitForSingleObject(old_process, 0) != 0x102):
             raise RuntimeError("Previous desktop was not running before the update")
+    elif unresponsive:
+        raise RuntimeError("Missing disposable desktop for suspended upgrade")
     elif window():
         raise RuntimeError("An existing dashboard window is open")
     with tempfile.TemporaryDirectory(prefix="awqm-first-launch-") as directory, ExitStack() as paused:
@@ -215,13 +347,34 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
         os.environ["BROWSER"] = f'"{Path(sys.executable).as_posix()}" "{Path(__file__).resolve().as_posix()}" --capture %s'
         if installer:
             if replacing and unresponsive:
+                origin = Path(__file__).resolve().parent
+                if (not re.fullmatch(r"AWQM-CI-[0-9a-f]{32}", origin.name, re.I)
+                        or not origin.parent.samefile(os.environ["ProgramData"])
+                        or not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", os.environ["USERNAME"], re.I)
+                        or not Path(entry).samefile(origin / "AWQM.exe")):
+                    raise RuntimeError("Force qualification requires the isolated hosted installer")
+
+                def previous_intact():
+                    found = wintypes.DWORD()
+                    if (kernel.WaitForSingleObject(old_process, 0) != 0x102
+                            or user32.GetWindowThreadProcessId(old_hwnd, ctypes.byref(found)) != thread_id
+                            or found.value != old_pid or installed_snapshot() != before or captured.exists()):
+                        raise RuntimeError("Upgrade changed the paused installation before explicit consent")
+
                 pause_fixture_gui(kernel, paused, thread_id, old_pid, old_process)
-            # Ordinary double-click semantics: no silent flags, arguments or UI input.
+                progress("checking silent refusal with the previous desktop paused")
+                _check_update_refusal(entry, user32, previous_intact, silent=True)
+                progress("checking explicit cancellation with the previous desktop paused")
+                _check_update_refusal(entry, user32, previous_intact, silent=False)
+            # Start the actual upgrade via an ordinary double-click launch.
             started = time.monotonic()
             setup = subprocess.Popen([entry])
             progress(f"installer process started, PID {setup.pid}")
             try:
                 if replacing:
+                    if unresponsive:
+                        progress("checking explicit force consent on the verified installer")
+                        _answer_hung_update(user32, setup, previous_intact, approve=True)
                     # Only the downloaded EXE may request shutdown. Do not mistake
                     # the previous window (or a hidden tray window) for a relaunch.
                     progress("waiting for the installer to close the previous desktop")
@@ -282,6 +435,8 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     progress("browser dashboard response verified; checking installed callback")
                     check_dashboard(local, base, token, expected_profile)
                     progress("installed dashboard checks passed")
+                    if replacing and not _desktop_mutex_present():
+                        raise RuntimeError("Running candidate has no current-user desktop singleton")
                     if not user32.IsWindowVisible(hwnd):
                         # Tray icon succeeded and hid the window: verify SHOW then WM_CLOSE hides without exiting.
                         user32.PostMessageW(hwnd, 0x0111, 109, 0)  # WM_COMMAND: SHOW
@@ -322,6 +477,10 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                             duplicate.terminate()
                     progress("Existing window restored without reinstalling")
                 print("Installed application opened its dashboard")
+                if recovery_trial:
+                    _exercise_candidate_recovery(application, process, pid.value, window, user32, kernel)
+                    _verify_closed_candidate(url.port, window)
+                    return
                 if while_running:
                     # Keep the original process handle open throughout the upgrade.
                     return while_running((pid.value, process))
@@ -337,8 +496,15 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     close_validated_desktop(window,owner_of,
                         lambda handle:user32.PostMessageW(handle,0x0111,105,0),
                         lambda ms:kernel.WaitForSingleObject(process,ms),
-                        owner=pid.value,callback_can_exit=while_running is not None,
+                        owner=pid.value,callback_can_exit=while_running is not None or recovery_trial,
                         window_error=lambda:ctypes.WinError(ctypes.get_last_error()))
+                    if primary is None and while_running is None and not legacy_baseline and not recovery_trial:
+                        candidate_code = wintypes.DWORD()
+                        if not kernel.GetExitCodeProcess(process, ctypes.byref(candidate_code)) or candidate_code.value != 0:
+                            raise RuntimeError("Installed desktop did not return a normal exit code")
+                        if replacing:
+                            _verify_closed_candidate(url.port, window)
+                            progress("normal exit, closed loopback port and released desktop singleton verified")
                 except Exception as cleanup:
                     if primary is None:raise
                     primary.add_note(f"Secondary Desktop cleanup also failed: {type(cleanup).__name__}")
@@ -347,8 +513,14 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
     if repeat and installed_snapshot() != before:
         raise RuntimeError("Reopening the download modified the installed program")
     if replacing:
-        return {"previous_pid": old_pid, "new_pid": pid.value, "previous_exit_code": code.value,
-                "exit_wait_ms": elapsed_ms, "automatic_clean_exit": code.value == 0}
+        proof = {"previous_pid": old_pid, "new_pid": pid.value, "previous_exit_code": code.value,
+                 "exit_wait_ms": elapsed_ms, "automatic_clean_exit": code.value == 0,
+                 "candidate_exit_code": candidate_code.value, "candidate_port_closed": True,
+                 "candidate_singleton_released": True}
+        if unresponsive:
+            proof.update(silent_update_aborted=True, cancellation_preserved_desktop=True,
+                         force_default_no=True, explicit_force_consent=True)
+        return proof
     return pid.value
 
 
@@ -1438,6 +1610,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     pinned_releases = {
+        "8b8f967a81a36c160591c0813dcd1f2580290f015ba1c8236faf11a3752704ba": "1.0.74",
         "4afab1b0944a615bac593538bbc150e81e2f73b0af306aeb49a093569eb772d1": "1.0.70",
         "aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91": "1.0.63",
         "5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5": "1.0.62",
@@ -1458,7 +1631,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     if tuple(map(int, candidate_version.split("."))) <= tuple(map(int, prior_version.split("."))):
         raise RuntimeError("Candidate must be newer than the previous release")
 
-    live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63", "1.0.70")
+    live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63", "1.0.70", "1.0.74")
     ui3 = prior_version == "1.0.29"
     hosts = [profile["host"], "192.0.2.6"] if ui3 else [profile["host"]]
     groups = [{"id": "ha-preview", "name": "Preview HA", "type": "ha",
@@ -1580,9 +1753,21 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         result = {"from_version": prior_version, "to_version": candidate_version, "baseline_sha256": prior_digest,
                   "settings_preserved": True, "host_keys_preserved": True, "ui3_ha_and_display_checked": ui3}
         if replacing:
+            _check_released_databases(db_path, history)
             if hashlib.sha256(history.read_bytes()).digest() != history_digest:
                 raise RuntimeError("Historical radio data changed during the live upgrade")
-            result.update(exit_proof, history_preserved=True, unresponsive_fixture=unresponsive)
+            result.update(exit_proof, history_preserved=True, database_writers_released=True,
+                          unresponsive_fixture=unresponsive)
+            if prior_version == "1.0.74":
+                progress("verifying independent relaunch, declined force and confirmed force")
+                for trial in (True, False):
+                    validate(application, application, expected_profile=profile, progress=progress,
+                             check_dashboard=check_settings, recovery_trial=trial)
+                    _check_released_databases(db_path, history)
+                    if (legacy_rows(db_path) != identity or saved_account() != original_account
+                            or hashlib.sha256(history.read_bytes()).digest() != history_digest):
+                        raise RuntimeError("Desktop recovery changed preserved settings or measurements")
+                result.update(independent_exit_confirmed=True, recovery_relaunch_verified=True)
         return result
 
     progress(f"opening prior release {prior_version} and saving settings")

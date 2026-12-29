@@ -1,13 +1,15 @@
 """Desktop start and tray actions must be explicit and bound to the displayed roster."""
 from tempfile import TemporaryDirectory
 from threading import Event
+from time import time
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from awqm.desktop_app import DesktopWindow
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
-from awqm.tray_status import LocalTraySnapshot
+from awqm.tray_status import LocalTraySnapshot, TrayInput, derive_tray_presentation
 from tests.test_local_handoff import configure, until
 from tools.desktop_http_fixture import Monitor
 
@@ -144,6 +146,90 @@ class RosterTests(TestCase):
             web.dispatch(self.request(["WLC-1"], "resume"))
         self.run_request({**self.request(["WLC-3"], "resume"), "password":"fixture-only-password"})
         self.assertEqual(self.monitor.requests, [("WLC-1",False), ("WLC-3",False), ("WLC-3",False)])
+
+        current = web.tray_snapshot()
+        self.assertEqual(current.paused_ids, ("WLC-1",))
+        self.assertEqual(set(web._pause_identities), {"WLC-1"})
+        self.assertEqual(current.monitored_ids, ("WLC-3",))
+        presentation = derive_tray_presentation(TrayInput(local=current))
+        self.assertNotEqual(presentation.phase, "PAUSED")
+        self.assertIn("일시정지 1대", presentation.summary)
+        web.toggle_collection_pause(expected=current, action="resume")
+        until(lambda: web.batch is None)
+        self.assertEqual(self.monitor.requests[-1], ("WLC-1", False))
+        self.assertEqual(len(self.monitor.requests), 4)
+        self.assertFalse(web.tray_snapshot().paused_ids)
+        self.assertFalse(web._pause_identities)
+
+    def test_mixed_tray_pause_preserves_held_targets_and_rejects_stale_resume(self):
+        web = self.create()
+        self.run_request(self.request(["WLC-1","WLC-3"]))
+        web.toggle_collection_pause()
+        self.run_request(self.request(["WLC-3"],"resume"))
+        mixed = web.tray_snapshot()
+        web.toggle_collection_pause(expected=mixed,action="pause")
+        self.assertEqual(set(web.tray_snapshot().paused_ids), {"WLC-1","WLC-3"})
+        self.assertEqual(set(web._pause_identities), {"WLC-1","WLC-3"})
+        with self.assertRaises(ValueError):
+            web.toggle_collection_pause(expected=mixed,action="resume")
+        web.dispatch({"action":"stop_all"})
+        self.assertFalse(web.tray_snapshot().paused_ids)
+        self.assertFalse(web._pause_identities)
+        self.assertEqual(len(self.monitor.requests),3)
+
+    def test_mixed_menu_keeps_pause_and_resume_distinct_and_exit_direct(self):
+        current = LocalTraySnapshot(paused=True, paused_ids=("WLC-1",), monitored_ids=("WLC-3",))
+        window = DesktopWindow.__new__(DesktopWindow)
+        window.hwnd = 22
+        window._tray_sync = SimpleNamespace(last_local_snapshot=current)
+        window._evaluate_tray = Mock(return_value=SimpleNamespace(summary="fixture"))
+        window.management_menu_items = Mock(return_value=([],))
+        window.tray_collection_action,window.begin_shutdown = Mock(),Mock()
+        menu = Mock()
+        menu.GetCursorPos.return_value = (0,0)
+        flags = SimpleNamespace(MF_STRING=0,MF_GRAYED=1,MF_POPUP=2,TPM_RETURNCMD=4,
+                                TPM_RIGHTBUTTON=8,WM_COMMAND=273,WM_NULL=0)
+        with patch.dict("sys.modules",win32gui=menu,win32con=flags):
+            for command,action in ((window.PAUSE_ACTIVE,"pause"), (window.PAUSE,"resume")):
+                menu.TrackPopupMenu.return_value = command
+                window.tray_menu()
+                window.tray_collection_action.assert_called_with(action,current)
+                labels = {call.args[2]:call.args[3] for call in menu.AppendMenu.call_args_list}
+                self.assertIn("수집 중인 1대 일시정지", labels[window.PAUSE_ACTIVE])
+                self.assertIn("일시정지한 1대 수집 재개", labels[window.PAUSE])
+            menu.PostMessage.reset_mock()
+            menu.TrackPopupMenu.return_value = window.CLOSE
+            window.tray_menu()
+            window.begin_shutdown.assert_called_once_with()
+            menu.PostMessage.assert_not_called()
+
+    def test_group_rechecked_before_start_and_after_delayed_preflight(self):
+        web = self.create(4)
+        scope = {"primary":"rf:west","controller":"","members":["WLC-1","WLC-2"]}
+        group = {"group":"west","last_at":int(time()),"members":2,"member_slots":scope["members"]}
+        entered, release = Event(), Event()
+        probe = web.startup._probe
+        def held():
+            entered.set()
+            release.wait(5)
+            return probe()
+        with patch("awqm.rf_store.RFStore.current_rosters",return_value=[group]), patch.object(web.startup,"_probe",held):
+            with self.assertRaises(ValueError):
+                web.dispatch(dict(self.request(["WLC-3"]),collection_scope=scope))
+            with self.assertRaises(ValueError):
+                web.dispatch({"action":"stop_all","collection_scope":scope})
+            request = dict(self.request(["WLC-1"]),collection_scope=scope)
+            web.dispatch(request)
+            try:
+                self.assertTrue(entered.wait(3))
+                group["member_slots"]=["WLC-1","WLC-4"]
+            finally:
+                release.set()
+            until(lambda: not web.startup.pending())
+            self.assertFalse(self.monitor.requests)
+            with self.assertRaises(ValueError):
+                web.dispatch(request)
+            self.assertFalse(self.monitor.requests)
 
     def test_credentials_changed_during_preflight_never_reach_monitor(self):
         web = self.create()
