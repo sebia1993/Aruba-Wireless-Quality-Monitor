@@ -35,6 +35,7 @@ def main():
         capacity = Capacity(collection, backup_root=backup, usage=usage,growth=ledger,wall_clock=now.timestamp)
         with server(root / "desktop") as (url, key, devices):
             ops = devices.operations
+            devices.monitor._owner_factory = nullcontext
             legacy = ops.root / "config/storage-stop-percent"
             legacy.parent.mkdir(parents=True,exist_ok=True)
             original = b"5 " + b"a"*32 + b"\n"
@@ -45,7 +46,7 @@ def main():
             with (patch.object(ops, "capacity", capacity),
                   patch.object(ops.diagnostics, "_storage_status", side_effect=lambda *_: dict(state)),
                   pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser):
-                page = browser.new_page()
+                page = browser.new_context().new_page()
                 page.goto(url + "#settings=" + key)
                 data(page)
                 storage = page.locator("#desktop-storage")
@@ -73,7 +74,6 @@ def main():
                 hosts = ["192.0.2.1"]
                 devices.profiles.configure_shared("fixture","fixture-only-password",False,hosts)
                 devices.monitor.provision_existing_trust(hosts)
-                devices.monitor._owner_factory = nullcontext
                 page.reload()
                 page.locator("#nav [data-view=overview]").click()
                 title=page.locator("#collection-target-title")
@@ -93,6 +93,27 @@ def main():
                         break
                     page.wait_for_timeout(30)
                 assert marker.exists() and legacy.read_bytes()==original
+                # Keep the original panel open while a second tab opens the
+                # same collection screen. Only the first tab may show notice.
+                peer = page.context.new_page()
+                try:
+                    peer.goto(url + "#settings=" + key)
+                    peer.locator("#nav [data-view=overview]").click()
+                    peer_panel = peer.locator("#overview-device-control")
+                    expect(peer_panel).to_be_visible()
+                    if not peer_panel.evaluate("node=>node.open"):
+                        peer_panel.locator("summary").first.click()
+                    peer_title = peer.locator("#collection-target-title")
+                    expect(peer_title).to_have_attribute("data-mode", "start")
+                    peer_title.scroll_into_view_if_needed()
+                    expect(peer_title).to_be_in_viewport()
+                    peer.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                    peer.evaluate("() => navigator.locks.request('awqm-storage-notice', () => true)")
+                    expect(peer.locator("#collection-space-notice")).to_have_count(0)
+                    expect(notice).to_have_count(1)
+                finally:
+                    peer.close()
+                page.bring_to_front()
                 page.reload()
                 expect(panel).to_be_visible()
                 title.scroll_into_view_if_needed()
@@ -100,7 +121,7 @@ def main():
                 page.wait_for_timeout(250)
                 expect(notice).to_have_count(0)
                 assert not devices.monitor.requests
-    print("desktop storage capacity: Chromium/loopback, independent volumes, measured 11.5/12-day forecasts, migration notice, owned recovery state")
+    print("desktop storage capacity: Chromium/loopback, independent volumes, measured 11.5/12-day forecasts, one migration notice across two tabs and reload, owned recovery state")
 
 
 if __name__ == "__main__":
