@@ -82,6 +82,59 @@ def main():
                     expect(change).not_to_be_checked()
                     expect(draft).to_contain_text("변경 취소")
                     expect(save).to_be_disabled()
+                    # A successful write may lose its response. Reconcile only
+                    # from a subsequent read, never by silently writing again.
+                    writes = []
+                    block_read = False
+                    def lose_confirmation(route):
+                        action = route.request.post_data_json.get("action")
+                        if action == "alerts":
+                            response = route.fetch()
+                            assert response.ok and response.json()["ok"]
+                            writes.append(route.request.post_data_json["enabled"])
+                            route.abort("failed")
+                        elif action == "read" and block_read:
+                            route.fulfill(status=503, json={"error":"synthetic read failure"})
+                        else:
+                            route.continue_()
+                    page.route("**/api/desktop/devices", lose_confirmation)
+                    try:
+                        for enabled, label in ((True, "켜짐"), (False, "꺼짐")):
+                            change.set_checked(enabled)
+                            save.click()
+                            expect(draft).to_contain_text("현재 알림 상태를 확인했습니다 · " + label)
+                            expect(change).to_be_enabled()
+                            expect(change).to_be_checked(checked=enabled)
+                            expect(save).to_be_disabled()
+                            expect(cancel).to_be_disabled()
+                            assert not page.evaluate("window.awqmDesktopDeviceDraft()")
+                            assert devices.profiles.alerts_enabled() is enabled
+                            expect(page.locator("#notice")).not_to_contain_text("Failed to fetch")
+                        block_read = True
+                        change.check()
+                        save.click()
+                        expect(draft).to_contain_text("저장 확인 불가")
+                        expect(cancel).to_be_enabled()
+                        expect(save).to_be_enabled()
+                        assert page.evaluate("window.awqmDesktopDeviceDraft()")
+                        block_read = False
+                        expect(draft).to_contain_text("현재 알림 상태를 확인했습니다 · 켜짐", timeout=10000)
+                        expect(save).to_be_disabled()
+                        # Discarding an unconfirmed draft never rolls back a
+                        # write at the server. Restore the actual value on read.
+                        block_read = True
+                        change.uncheck()
+                        save.click()
+                        expect(cancel).to_be_enabled()
+                        cancel.click()
+                        expect(draft).to_contain_text("저장 결과를 아직 확인하지 못했습니다")
+                        expect(change).to_be_checked()
+                        block_read = False
+                        expect(draft).to_contain_text("현재 알림 상태를 확인했습니다 · 꺼짐", timeout=10000)
+                        expect(change).not_to_be_checked()
+                        assert writes == [True, False, True, False]
+                    finally:
+                        page.unroute("**/api/desktop/devices", lose_confirmation)
                     # Commit succeeds, but the refresh following it fails. Exercise
                     # both directions, including the next change before recovery.
                     reads = []

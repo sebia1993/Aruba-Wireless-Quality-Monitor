@@ -3,7 +3,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from .incident_reports import summary
-from .observation_scope import bind_scope, resolve_scope, scoped_cache
+from .observation_scope import SCOPE_KEYS, bind_scope, resolve_scope, scoped_cache, scoped_view
 from .manual_investigation import InvestigationChanged, investigation_query
 from .observations_view import (
     ap_detail,
@@ -56,6 +56,27 @@ def query_fields(path, required, optional=()):
     if not set(required) <= query.keys() <= allowed or any(len(values) != 1 for values in query.values()):
         raise ValueError("Unexpected query fields")
     return {key: values[0] for key, values in query.items()}
+
+
+AP_PIN_SCOPE_FIELDS = SCOPE_KEYS | {"controller"}
+
+
+def ap_pin_view(view, context, anchor, fields):
+    """Recheck membership against a private publication before saving a scoped AP pin."""
+    if not fields:
+        return view  # Existing account-level actions carry no list selection.
+    if ("service_scope" not in fields or not fields.keys() <= AP_PIN_SCOPE_FIELDS
+            or any(not value for value in fields.values())):
+        raise ValueError("Invalid AP pin scope")
+    from .user_interests import InterestRejected
+    scope = resolve_scope(view, fields, context)
+    if scope.problem:
+        raise InterestRejected("ap_scope_changed", 409)
+    selected = scoped_view(view, scope)
+    physical = selected.physical_interest_target(anchor)
+    if not physical or physical in selected.outside_owner_conflicts:
+        raise InterestRejected("ap_scope_changed", 409)
+    return selected
 
 
 def scoped_interests(path, view, context, read_account):

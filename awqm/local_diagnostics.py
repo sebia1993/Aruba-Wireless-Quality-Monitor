@@ -457,6 +457,7 @@ class LocalDiagnostics:
         self._storage_failure = None
         self._level = "unknown"
         self._disk_stop = CollectionDiskStop(self.state_root, self.root)
+        self._writer_stopped_low = False
         self._resume_state = None
         self._disk_resume_hold = None
         self._disk_resume_proven = None
@@ -619,12 +620,19 @@ class LocalDiagnostics:
 
     def disk_protection_latched(self):
         """A readiness check cannot release the hold or authorize a reconnect."""
-        return self._level == "critical" or self._disk_stop.held()
+        # A low measurement before the first writer opens blocks admission
+        # at 5 GB but has no interrupted writes requiring the 10 GB margin.
+        return self._disk_stop.held() or self._writer_stopped_low
+
+    def _clear_disk_stop(self):
+        self._disk_stop.clear()
+        self._writer_stopped_low = False
 
     def _fail(self, reason, *, failure=None):
         if reason == "disk_protection":
             self._level = "critical"
             if self._runtime is not None:
+                self._writer_stopped_low = True
                 try:
                     self._disk_stop.mark()
                 except (OSError, ValueError, RuntimeError) as exc:
@@ -691,7 +699,7 @@ class LocalDiagnostics:
                 readiness=StorageResumeReadiness(measured.free,measured.total,True,True,0)
                 if self._stop.is_set() or not readiness.ready():
                     return None
-                self._disk_stop.clear()
+                self._clear_disk_stop()
             except (OSError,RuntimeError,ValueError,sqlite3.Error) as exc:
                 record_suppressed_exception("local_diagnostics.resume_admission",exc)
                 return None
@@ -720,7 +728,8 @@ class LocalDiagnostics:
     def _check_disk(self):
         usage = self._measure_disk()
         # A different Desktop process may have held the lease since the last preview.
-        previous = "critical" if self._runtime is None and self._disk_stop.held() else self._level
+        held = self.disk_protection_latched() if self._runtime is None else self._writer_stopped_low
+        previous = "critical" if held else "normal"
         self._level = disk_level_with_recovery(previous,usage.free,usage.total)
         if self._level == "critical":
             self._disk_resume_proven=None
@@ -744,7 +753,7 @@ class LocalDiagnostics:
                     self._level = disk_level_with_recovery("critical", measured.free, measured.total)
                     if self._level == "critical":
                         raise RuntimeError("collection space changed during recovery")
-                    self._disk_stop.clear()
+                    self._clear_disk_stop()
                 except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                     self._level = "critical"  # Keep hysteresis latched until storage is ready.
                     record_suppressed_exception("local_diagnostics.disk_resume", exc)
@@ -913,7 +922,7 @@ class LocalDiagnostics:
                         runtime.engine.store.restart_gap = None
                     from .desktop_ap_policy import load_policy
                     policy = None if self.core_only else load_policy(cfg)
-                    if starting and self._disk_stop.held():
+                    if starting and self.disk_protection_latched():
                         # build_diagnostic_runtime has already replayed the pending
                         # queue with the RF hook. Recheck the writer before admission.
                         self._verify_recovered_store(runtime.engine.store, replay=False)
@@ -922,7 +931,7 @@ class LocalDiagnostics:
                         if self._level == "critical":
                             self._fail("disk_protection")
                             raise ObservationDiskProtection("저장소 복구 중 여유 공간 부족")
-                        self._disk_stop.clear()
+                        self._clear_disk_stop()
                     if policy is not None:
                         from .desktop_ap_focus import DesktopAPFocus
                         self.focus_host = DesktopAPFocus(

@@ -73,14 +73,28 @@ class StartupRecoveryTests(unittest.TestCase):
         self.assertEqual(status['reason'],'disk_protection')
         self.assertEqual(status['preflight']['free_bytes'],4*10**9)
         self.assertEqual(status['preflight']['disk'],'critical')
-        self.assertTrue(status['preflight']['protected'])
+        self.assertFalse(status['preflight']['protected'])
+        self.assertFalse(diag.disk_protection_latched())
+        space.free=7*10**9
+        self.assertEqual(self._api('startup_recheck')[0],200)
+        until(lambda:self._status()['preflight'].get('free_bytes')==space.free)
+        self.assertEqual(self._status()['preflight']['disk'],'limited')
+        self.assertEqual(self._status()['id'],status['id'])
         self.assertFalse(self.logins)
         self._assert_preserved()
 
     def test_collection_hold_recheck_preserves_receipt_and_requires_write(self):
         from types import SimpleNamespace
-        space=SimpleNamespace(total=10**12,free=5*10**9)
-        self.monitor.diagnostics._usage=lambda _:space
+        from awqm.storage import ObservationDiskProtection
+        space=SimpleNamespace(total=10**12,free=40*10**9)
+        diag=self.monitor.diagnostics
+        diag._usage=lambda _:space
+        diag.open_writer(self.profile)
+        space.free=5*10**9
+        with self.assertRaises(ObservationDiskProtection):
+            diag.check_ready()
+        diag.close_writer()
+        self.assertTrue(diag.disk_protection_latched())
         self.assertEqual(self._begin()[0],200)
         until(lambda:self._status()['phase']=='blocked')
         original=self._status()
@@ -98,6 +112,31 @@ class StartupRecoveryTests(unittest.TestCase):
         self.assertEqual(self._begin()[0],200)
         until(lambda:self._status()['phase']=='complete')
         self.assertEqual(self.logins,[self.profile])
+
+    def test_blocked_storage_refreshes_space_only_and_preserves_retry(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm.local_diagnostics import DesktopStorageUnavailable
+        diag=self.monitor.diagnostics
+        space=SimpleNamespace(total=10**12,free=40*10**9)
+        diag._usage=lambda _:space
+        with patch('awqm.startup_recovery.SPACE_REFRESH_SECONDS',.1), patch.object(
+                diag,'open_writer',side_effect=DesktopStorageUnavailable('storage_locked','fixture')) as writer:
+            self.assertEqual(self._begin()[0],200)
+            until(lambda:self._status()['phase']=='blocked')
+            original=self._status()
+            self.assertEqual(original['reason'],'storage_locked')
+            for free,level in ((4*10**9,'critical'),(7*10**9,'limited'),(40*10**9,'normal')):
+                space.free=free
+                until(lambda:self._status()['preflight'].get('free_bytes')==free,timeout=3)
+                status=self._status()
+                self.assertEqual(status['preflight']['disk'],level)
+                self.assertFalse(status['preflight']['protected'])
+                for key in ('id','targets','reason','phase','events','retry'):
+                    self.assertEqual(status[key],original[key])
+            writer.assert_called_once()
+        self.assertFalse(self.logins)
+        self._assert_preserved()
 
     def test_unmeasurable_collection_volume_cannot_start(self):
         from types import SimpleNamespace

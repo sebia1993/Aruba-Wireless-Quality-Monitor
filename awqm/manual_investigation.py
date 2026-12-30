@@ -144,9 +144,11 @@ def _comparison_values(row, *, include_clients):
     """The same slot may have changed bands. Keep every field tied to this observation."""
     values = {key: row.get(key) for key in ("controller", "band", "channel", "utilization", "interference", "noise")}
     count = row.get("clients")
-    if (include_clients and row.get("client_count_basis") not in _UNALIGNED_CLIENT_COUNTS
-            and type(count) is int and 0 <= count <= (1 << 53) - 1):
-        values["clients"] = count
+    if include_clients and type(count) is int and 0 <= count <= (1 << 53) - 1:
+        if row.get("client_count_basis") in _UNALIGNED_CLIENT_COUNTS:
+            values["client_count_unconfirmed"] = True
+        else:
+            values["clients"] = count
     return values
 
 
@@ -364,7 +366,7 @@ def run_manual_investigation(
                            and (_all_wlcs or (target_kind == "ap" and not controller)))
         history_controller = "" if multi_owner else row["controller"] if recent else controller
         hist = view.history(row["id"], start, end, resolution, controller=history_controller if raw else "",
-                            expected_physical=physical if multi_owner else None,
+                            expected_physical=physical if multi_owner or source == "desktop" else None,
                             include_radio_clients=source == "desktop" and report_at is not None)
         h_rows = hist["rows"]
         if hist.get("history_basis") == "membership_unconfirmed":
@@ -388,6 +390,8 @@ def run_manual_investigation(
         peaks, alerts = {}, {}
         period_owners = set()
         period_bands = set()
+        period_names = {}
+        current_name_in_period = False
         policy_unknown = 0
         peak_at = None
         peak_score = -1
@@ -397,6 +401,17 @@ def run_manual_investigation(
         nearest = {}
         for sample in h_rows:
             levels, values, unknown = _record_metrics(sample, resolution, timeline, peaks, alerts)
+            # Only names from the authorized raw window and this verified
+            # physical AP can describe a rename. Never infer one from rollups.
+            if raw and physical and source == "desktop" and sample.get("ap_name"):
+                name = sample["ap_name"]
+                if name == row["ap_name"]:
+                    current_name_in_period = True
+                else:
+                    period_names[name] = sample["observed_at"]
+                    for point in (*peaks.values(), *alerts.values()):
+                        if point["at"] == sample["observed_at"]:
+                            point["ap_name"] = name
             policy_unknown += int(unknown)
             if raw and sample.get("controller"):
                 period_owners.add(sample["controller"])
@@ -408,6 +423,16 @@ def run_manual_investigation(
                 if side not in nearest or abs(at-report_at) < abs(nearest[side]["at"]-report_at):
                     nearest[side] = dict(offset=side, at=at, levels=levels, policy_unknown=unknown,
                                          **_comparison_values(sample, include_clients=source == "desktop"))
+                    if sample.get("ap_name") in period_names:
+                        nearest[side]["ap_name"] = sample["ap_name"]
+                    current = recent.get(row["id"])
+                    if current and current.get("status") == "observed" and current["at"] == at:
+                        # One timestamp cannot be stronger evidence in one row
+                        # than the other (including legacy/mismatched receipts).
+                        if nearest[side].get("client_count_unconfirmed") or current.get("client_count_unconfirmed"):
+                            for point in (nearest[side],current):
+                                point.pop("clients",None)
+                                point["client_count_unconfirmed"] = True
             if sample.get("source"):
                 all_sources.add(sample["source"])
             if sample.get("context_id"):
@@ -487,6 +512,9 @@ def run_manual_investigation(
             "metric_alerts": alerts,
             "period_controllers": sorted(period_owners),
             "period_bands": sorted(period_bands),
+            **({"previous_ap_names": sorted(period_names, key=period_names.get, reverse=True)[:3],
+                "more_ap_names": len(period_names) > 3,
+                "multiple_period_names": current_name_in_period or len(period_names) > 1} if period_names else {}),
             # Keep the export's latest channel inside this authorized window.
             "period_latest_channel": h_rows[-1].get("channel") if h_rows else None,
             "policy_unknown_samples": policy_unknown,
@@ -831,13 +859,26 @@ def _related_label(report):
     return f"{total}건"
 
 
+def _period_ap_label(item, sample=None):
+    current = item["ap_name"]
+    if sample is not None:
+        previous = sample.get("ap_name")
+    else:
+        previous = " / ".join(item.get("previous_ap_names", ()))
+        if item.get("more_ap_names"):
+            previous += " 외"
+    return f"당시 {previous} · 현재 {current}" if previous else current
+
+
 def _time_points(report):
     """Project the very same three observations as the screen, never station identities."""
     labels = {"before": "발생 전", "at": "발생 시각", "after": "발생 후"}
     for item in report["findings"]:
         for sample in item.get("report_samples", ()):
             values = [sample.get(k) for k in ("channel", "clients", "utilization", "interference", "noise")]
-            yield (item["ap_name"], sample.get("controller") or "미확인", sample.get("band") or "미확인",
+            if sample.get("client_count_unconfirmed"):
+                values[1] = "확인 불가"
+            yield (_period_ap_label(item, sample), sample.get("controller") or "미확인", sample.get("band") or "미확인",
                    labels[sample["offset"]], timestamp(sample["at"]),
                    *("미측정" if v is None else v for v in values))
 
@@ -853,7 +894,8 @@ def _peak_text(item, key):
     owner = point["controller"] or "당시 소속 확인 불가"
     band = point.get("band") or "대역 미확인"
     channel = f" CH {point['channel']}" if point.get("channel") is not None else ""
-    return f"{point['value']:g}{_METRICS[key][1]} · {when} · {band}{channel} · {owner} · {grade}"
+    name = f" · 당시 {point['ap_name']}" if point.get("ap_name") else ""
+    return f"{point['value']:g}{_METRICS[key][1]} · {when} · {band}{channel} · {owner} · {grade}{name}"
 
 
 def manual_investigation_csv(report):
@@ -897,7 +939,7 @@ def manual_investigation_csv(report):
     for item in report["findings"]:
         cand_text = " · ".join(f"{c['label']} ({c['basis']})" for c in item["candidates"]) or "해당 없음"
         w.writerow([
-            cell(item["ap_name"]),
+            cell(_period_ap_label(item)),
             cell(" / ".join(item["period_controllers"]) or "미확인"),
             cell(" / ".join(item["period_bands"]) or "미확인"),
             cell(item["period_latest_channel"] if item["period_latest_channel"] is not None else "미확인"),
@@ -951,7 +993,7 @@ def manual_investigation_html(report):
         + "".join(
             f"<td>{e(line(v))}</td>"
             for v in (
-                item["ap_name"],
+                _period_ap_label(item),
                 " / ".join(item["period_controllers"]) or "미확인",
                 " / ".join(item["period_bands"]) or "미확인",
                 item["period_latest_channel"] if item["period_latest_channel"] is not None else "미확인",
@@ -972,7 +1014,8 @@ def manual_investigation_html(report):
                          for point in _time_points(report))
         comparison = (
             f"<h2>발생 시각 {e(timestamp(win['report_at']))} 전후 측정값</h2>"
-            "<p>각 Radio에서 발생 시각에 가장 가까운 값입니다. 단말 수는 해당 Radio에서 측정한 수입니다.</p>"
+            "<p>각 Radio에서 발생 시각에 가장 가까운 값입니다. 단말 수는 해당 Radio에서 측정한 수입니다. "
+            "확인 불가는 해당 시각의 대역별 단말 수를 확인할 수 없다는 뜻입니다.</p>"
             "<table><thead><tr><th>AP</th><th>WLC</th><th>대역</th><th>구간</th><th>측정 시각 KST</th>"
             "<th>채널</th><th>단말 수</th><th>사용률 %</th><th>간섭률 %</th><th>잡음 dBm</th></tr></thead>"
             f"<tbody>{points}</tbody></table>" if points else

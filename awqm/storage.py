@@ -41,6 +41,17 @@ MONTH=re.compile(r"radio_(5m|1h)_(\d{6})\.db")
 RAW_SCHEMA="""CREATE TABLE IF NOT EXISTS radio_raw(
     radio_id TEXT NOT NULL,observed_at INTEGER NOT NULL,payload TEXT NOT NULL,
     PRIMARY KEY(radio_id,observed_at))"""
+# Keep pending, latest and raw v1 payloads byte-identical. The optional
+# receipt lives and expires with the same raw partition. Its digest includes
+# the Radio, physical AP, controller, observation time and count.
+RAW_CLIENT_SCHEMA="""CREATE TABLE IF NOT EXISTS radio_client_basis_v1(
+    payload_hash BLOB PRIMARY KEY, direct INTEGER NOT NULL CHECK(direct IN (0,1))) WITHOUT ROWID"""
+
+
+def client_payload_hash(payload):
+    return sha256(payload.encode("utf-8")).digest()
+
+
 AGG_SCHEMA="""CREATE TABLE IF NOT EXISTS radio_aggregate(
     bucket INTEGER NOT NULL,radio_id TEXT NOT NULL,epoch TEXT NOT NULL,
     band TEXT NOT NULL,channel INTEGER NOT NULL,source TEXT NOT NULL,
@@ -651,15 +662,17 @@ class Store:
 
     def _save_observations(self,rows,max_items,*,on_commit=None,on_committed_payload=None):
         items={}
-        active_fallback={}
+        client_basis={}
         for row in rows:
             x=self._encode(row)
             key=x[:2]
-            fallback = row.client_count_basis == "active_fallback"
-            if key in items and (not self._same(items[key][2],x[2]) or active_fallback[key] != fallback):
+            # Unannotated Radio inputs originate in adapters which pass the
+            # observed count directly. Never infer this for old raw payloads.
+            basis = None if row.clients is None else row.client_count_basis in (None, "radio_summary")
+            if key in items and (not self._same(items[key][2],x[2]) or client_basis[key] != basis):
                 raise ValueError("conflicting batch sample")
             items[key]=x
-            active_fallback[key]=fallback
+            client_basis[key]=basis
             if len(items)>max_items:raise ValueError(f"maximum batch size {max_items}")
         if not items:return 0
         with self.lock, self._connection_scope():
@@ -688,9 +701,11 @@ class Store:
                 if staged and pending+len(staged)>self.pending_limit:
                     raise RuntimeError("durable queue limit reached")
                 c.executemany("INSERT INTO pending VALUES(?,?,?,?)",staged)
+                # Negative hints keep their v1 representation. The positive
+                # prefix is needed only until the raw transaction commits.
                 c.executemany("""INSERT OR REPLACE INTO radio_client_provenance_v1 VALUES(?,?,?)""",
-                              ((rid, t, sha256(p.encode("utf-8")).hexdigest()) for rid,t,p,_ in staged
-                               if active_fallback[(rid,t)]))
+                              ((rid, t, ("direct:" if client_basis[(rid,t)] else "") + client_payload_hash(p).hex())
+                               for rid,t,p,_ in staged if client_basis[(rid,t)] is not None))
                 # Invalidate only newly staged days BEFORE any raw write.
                 for day in {x[3] for x in staged}:
                     c.execute("""INSERT INTO aggregate_manifest(day,revision) VALUES(?,1)
@@ -714,13 +729,14 @@ class Store:
             while True:
                 hook = self.on_radio_recovered
                 with self._db(self.root/"core.db", deadline=deadline) as c:
-                    items=c.execute("SELECT radio_id,observed_at,payload,day FROM pending ORDER BY observed_at,radio_id LIMIT 1000").fetchall()
+                    staged = """SELECT radio_id,observed_at,payload,day,payload_hash FROM pending
+                        LEFT JOIN radio_client_provenance_v1 USING(radio_id,observed_at)"""
+                    items=c.execute(staged + " ORDER BY observed_at,radio_id LIMIT 1000").fetchall()
                     if not items:return advanced
                     if callable(hook):
                         # A raw I/O chunk is not an RF frame. The queue cap
                         # bounds in-memory assembly even after a crash.
-                        items=c.execute("""SELECT radio_id,observed_at,payload,day FROM pending
-                            WHERE observed_at=? ORDER BY radio_id LIMIT ?""",
+                        items=c.execute(staged + " WHERE observed_at=? ORDER BY radio_id LIMIT ?",
                             (items[0][1], self.pending_limit+1)).fetchall()
                         if len(items)>self.pending_limit:
                             raise PendingRecoveryError("durable queue limit reached")
@@ -740,7 +756,7 @@ class Store:
     def _recover_raw_chunk(self,items,*,deadline=None):
         by_day={}
         samples=[]
-        for rid,t,p,day in items:
+        for rid,t,p,day,hint in items:
             try:
                 row=Radio(**json.loads(p))
             except (TypeError, ValueError, RecursionError) as exc:
@@ -748,22 +764,31 @@ class Store:
             if row.source!="aos8-cli-unvalidated":
                 raise PendingRecoveryError("invalid staged Radio provenance")
             samples.append(row)
-            by_day.setdefault(day,[]).append((rid,t,p))
+            by_day.setdefault(day,[]).append((rid,t,p,hint))
         for day,rows in by_day.items():
             with self._db(self._raw_path(day), deadline=deadline) as c:
                 c.execute(RAW_SCHEMA)
-                c.executemany("INSERT OR IGNORE INTO radio_raw VALUES(?,?,?)",rows)
-                for rid,t,p in rows:
+                c.executemany("INSERT OR IGNORE INTO radio_raw VALUES(?,?,?)",(r[:3] for r in rows))
+                receipts=[]
+                for rid,t,p,hint in rows:
                     actual=c.execute("SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at=?",(rid,t)).fetchone()[0]
                     if not self._same(actual,p):
                         # Fail closed; staged work is retained for explicit recovery.
                         raise PendingRecoveryError("conflicting staged sample")
+                    # Pre-upgrade pending records without evidence stay unknown.
+                    if hint is not None and actual == p:
+                        digest = client_payload_hash(p)
+                        if hint in (digest.hex(), "direct:"+digest.hex()):
+                            receipts.append((digest, int(hint.startswith("direct:"))))
+                if receipts:
+                    c.execute(RAW_CLIENT_SCHEMA)
+                    c.executemany("INSERT OR IGNORE INTO radio_client_basis_v1 VALUES(?,?)",receipts)
         return samples
 
     def _recover_latest_chunk(self,items,samples,*,deadline=None):
         advanced=0
         with self._db(self.root/"core.db", deadline=deadline) as c:
-            for (rid,t,p,day),row in zip(items,samples):
+            for (rid,t,p,day,_),row in zip(items,samples):
                 old=c.execute("SELECT observed_at FROM latest WHERE radio_id=?",(rid,)).fetchone()
                 if not old or old[0]<t:
                     # A successful diagnostic parse is not a field-validated
@@ -779,11 +804,11 @@ class Store:
             # rows. An older writer may have advanced latest without
             # knowing this optional table exists.
             c.execute("""DELETE FROM radio_client_provenance_v1 AS hint
-                WHERE NOT EXISTS (SELECT 1 FROM latest
-                    WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)
+                WHERE (hint.payload_hash LIKE 'direct:%' OR NOT EXISTS (SELECT 1 FROM latest
+                    WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at))
                 AND NOT EXISTS (SELECT 1 FROM pending
                     WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)""")
-            stamp=max(t for _,t,_,_ in items)
+            stamp=max(item[1] for item in items)
             c.execute("""INSERT INTO metadata(key,value) VALUES('last_saved_radio_at',?)
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value
                 WHERE CAST(excluded.value AS INTEGER)>CAST(metadata.value AS INTEGER)""",(str(stamp),))
@@ -792,7 +817,7 @@ class Store:
         gap = self.restart_gap
         if gap and gap["first_at"] is None:
             now = int(time.time())
-            first = min((t for _, t, _, _ in items if gap["resumed_at"] <= t <= now
+            first = min((t for _, t, _, _, _ in items if gap["resumed_at"] <= t <= now
                          and t > (gap["replayed_last_at"] or gap["last_at"])), default=None)
             if first is not None:
                 self.restart_gap = dict(gap, first_at=first)
@@ -1120,7 +1145,8 @@ class Store:
                     raise RuntimeError("offline_raw_pending")
         return output
 
-    def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller="",windows=None):
+    def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller="",windows=None,
+                include_client_basis=False):
         if not 1<=limit<=10000 or end<=start or end-start>366*86400:
             raise ValueError("invalid history bounds")
         rows=[]
@@ -1143,8 +1169,21 @@ class Store:
                     d=day_start(m[1])
                     if d>=end or d+86400<=start:continue
                     with self._read_db(path) as c:
-                        for p, in c.execute(query, (*args, limit-len(rows))):
-                            rows.append(json.loads(p))
+                        scoped = query
+                        if include_client_basis:
+                            known = c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='radio_client_basis_v1'").fetchone()
+                            if known:
+                                c.create_function("awqm_payload_hash", 1, client_payload_hash, deterministic=True)
+                                scoped = query.replace("SELECT payload FROM radio_raw",
+                                    "SELECT payload,direct FROM radio_raw LEFT JOIN radio_client_basis_v1 "
+                                    "ON payload_hash=awqm_payload_hash(payload)")
+                        for record in c.execute(scoped, (*args, limit-len(rows))):
+                            sample=json.loads(record[0])
+                            if include_client_basis:
+                                direct = record[1] if len(record)>1 else None
+                                sample["client_count_basis"] = {1:"radio_summary", 0:"active_fallback"}.get(
+                                    direct, "provenance_unavailable")
+                            rows.append(sample)
                     if len(rows)>=limit:break
             elif resolution in ("5m","1h"):
                 # Do not serve half-written or invalidated aggregate days. A late

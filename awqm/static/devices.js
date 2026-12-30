@@ -15,6 +15,8 @@ const searchable = Object.keys(searchSources);
 const headings = {overview:"현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
 let edited = false, displayedConfig = "", displayedRevision = null, pollTimer, auditIncomplete=false;
 let desktopStopping = false;
+let alertReadRevision = 0, pendingAlertValue = null;
+const alertUnconfirmed = "저장 확인 불가 · 현재 알림 상태를 다시 확인하고 있습니다.";
 let initialOperatorLocal = null;
 function publishOperatorLocal(value) {
   if (!unifiedShell) return;
@@ -138,8 +140,9 @@ function renderStorageWarning(overviewStorage) {
   const suspended = storage?.suspended === true;
   let text = "";
   if (suspended) {
-    const cause = storage.failure ? desktopFailureText(storage.failure) : startFailure ||
-      (storage.reason === "disk_low" ? "디스크 여유 공간 부족" : "저장소 쓰기·접근 확인 필요");
+    const cause = storage.failure?.reason==="storage_locked" ? "마지막 시도 당시 진단 DB 잠금" :
+      storage.failure ? desktopFailureText(storage.failure) : startFailure ||
+      (storage.reason === "disk_low" ? "마지막 시도 당시 디스크 여유 공간 부족" : "저장소 쓰기·접근 확인 필요");
     text = (startFailure ? "정기 수집 시작 실패 · " : "") + "이력 저장 일시 중단 · " + cause + " · 마지막 관측은 참고용입니다.";
   } else if (startFailure) text = "정기 수집 시작 실패 · " + startFailure;
   else if (readFailure) text = "장비 상태 조회 실패 · " + readFailure;
@@ -211,7 +214,8 @@ async function api(data, client=false, signal) {
     return value;
   };
   // These are read actions carried in POST envelopes. Mutation handling is unchanged.
-  if(["read","search"].includes(data.action))return window.AwqmUnified.guardRead("devices:"+body,send);
+  // A read started before an alert write cannot confirm that write.
+  if(["read","search"].includes(data.action))return window.AwqmUnified.guardRead("devices:"+alertReadRevision+":"+body,send);
   const writes=data.action.startsWith("set_")||["configure","remove","raw_history_days",
     "restore_observation_columns","commit_device_registration"].includes(data.action);
   return writes?window.AwqmUnified.trackDesktopWrite(data.action,send):send(signal);
@@ -622,6 +626,7 @@ function renderSettingsDraft() {
 }
 function discardSettingsDraft() {
   edited = alertsEdited = false;
+  pendingAlertValue = null;
   $("alerts-save-state").textContent = "";
   if (snapshot) {
     fill();
@@ -734,6 +739,12 @@ let storageStartBlocked=false;
 if(unifiedShell)window.awqmStorageStartBlocked=blocked=>{
   if(storageStartBlocked===blocked)return;
   storageStartBlocked=blocked;
+  if(blocked&&retryPreview){
+    // Discard any in-flight preview. Recovery must check the original targets afresh.
+    retryPreview=null;
+    $("selected-recovery-confirm").disabled=true;
+    $("selected-recovery-note").textContent="저장소 상태가 바뀌어 수집을 시작할 수 없습니다. 취소한 후 여유 공간과 저장 상태를 확인하세요.";
+  }
   if(snapshot&&view==="overview")renderControls();
 };
 function renderDeviceControl(slot,blocked){
@@ -951,7 +962,7 @@ function closeSelectedRetry(){
   $("selected-recovery-list").replaceChildren();
 }
 async function previewSelectedRetry(previous,confirm=false){
-  if(busy||pendingStart||!snapshot)return;
+  if(busy||pendingStart||storageStartBlocked||!snapshot)return;
   if(view!=="overview")show("overview");
   if(view!=="overview")return;
   const dialog=$("selected-recovery"),note=$("selected-recovery-note"),button=$("selected-recovery-confirm");
@@ -1913,6 +1924,7 @@ function discardSession() {
   selected = null;settingsDefaultChosen=false;
   displayedConfig = "";
   edited = alertsEdited = false;
+  pendingAlertValue = null;
   $("alerts-save-state").textContent = "";
   for (const id of ["password", "username", "hosts","wlc-exception-user","wlc-exception-password"]) if($(id))$(id).value = "";
   $("remember").checked = false;
@@ -2020,6 +2032,7 @@ async function refresh() {
         (!snapshot?.slots.some(slot => slot.running) && data.slots.some(slot => slot.running && slot.test_status === "success")))
       startFailure = "";
     snapshot = data;
+    reconcileAlerts(data.alerts_enabled);
     if(!initial&&firstSetup&&data.slots.length){
       // A registration response may have been lost. Never offer another commit
       // over a changed roster or carry the initial password into account editing.
@@ -2806,6 +2819,7 @@ $("append-devices").addEventListener("click",async()=>{
 for (const id of ["username","password","remember","hosts"]) $(id).addEventListener("input", noteEdit);
 $("alerts-enabled").addEventListener("change",()=>{
   if (!snapshot) return;
+  pendingAlertValue = null;
   alertsEdited = $("alerts-enabled").checked !== Boolean(snapshot.alerts_enabled);
   $("alerts-save-state").textContent = alertsEdited ? "저장하지 않은 변경입니다." : "";
   renderSettingsDraft();
@@ -2816,15 +2830,32 @@ $("settings-draft-save").addEventListener("click",()=>{
   if(edited)configure();
   else if(alertsEdited)$("save-alerts").click();
 });
+function reconcileAlerts(current) {
+  if (pendingAlertValue === null || typeof current !== "boolean") return;
+  const requested = pendingAlertValue;
+  pendingAlertValue = null;
+  if (alertsEdited && $("alerts-enabled").checked !== requested) return;
+  const value = current ? "켜짐" : "꺼짐";
+  if (current === requested) alertsEdited = false;
+  $("alerts-save-state").textContent = !alertsEdited
+    ? "현재 알림 상태를 확인했습니다 · "+value
+    : "저장 확인 불가 · 현재 알림은 "+value+" 상태입니다. 다시 적용하거나 변경을 취소하세요.";
+  if ($("notice").textContent === alertUnconfirmed) status("");
+}
 async function saveWindowsAlerts(enabled) {
   const outcome = $("alerts-save-state");
+  pendingAlertValue = null;
   outcome.textContent = "알림 설정 저장 중입니다.";
   try {
     const result = await api({action:"alerts",enabled});
     if (!result?.ok) throw Error("알림 설정 저장 결과를 확인할 수 없습니다.");
   } catch(error) {
-    outcome.textContent = "저장 확인 불가 · 현재 적용 상태를 확인하고 다시 시도하거나 변경을 취소하세요.";
-    throw error;
+    if (error.sessionClosed || error.desktopShutdown || !snapshot || desktopStopping) throw error;
+    pendingAlertValue = enabled;
+    outcome.textContent = alertUnconfirmed;
+    throw Error(alertUnconfirmed);
+  } finally {
+    alertReadRevision++;
   }
   // A failed status read after a committed save must not restore the old preference.
   if (!snapshot || desktopStopping) return;
@@ -2836,7 +2867,9 @@ $("cancel-alerts").addEventListener("click",()=>{
   if (busy||!snapshot||!alertsEdited) return;
   alertsEdited=false;
   $("alerts-enabled").checked=Boolean(snapshot.alerts_enabled);
-  $("alerts-save-state").textContent="알림 변경 취소 · 화면에 마지막 확인값을 표시합니다.";
+  $("alerts-save-state").textContent=pendingAlertValue === null
+    ? "알림 변경 취소 · 화면에 마지막 확인값을 표시합니다."
+    : "입력 취소 · 저장 결과를 아직 확인하지 못했습니다. 마지막 확인값을 표시합니다.";
   renderSettingsDraft();
 });
 $("save-alerts").addEventListener("click",()=>{

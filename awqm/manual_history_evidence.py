@@ -100,7 +100,8 @@ def exact_empty_raw_fact(raw,deadline,authorized):
     before=_closed_file(raw)
     if before is None:return None
     with _read(raw,deadline,authorized) as db:
-        _raw_schema(db)
+        if _raw_schema(db) and db.execute("SELECT 1 FROM radio_client_basis_v1 LIMIT 1").fetchone():
+            return None
         if db.execute("SELECT 1 FROM radio_raw LIMIT 1").fetchone() is not None:
             raise PlanRejected("retired raw shard is not empty")
     if authorized() is not True or monotonic()>=deadline or _closed_file(raw)!=before:

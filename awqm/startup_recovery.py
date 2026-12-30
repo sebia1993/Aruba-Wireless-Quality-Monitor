@@ -57,6 +57,9 @@ class Attempt:
             self.cancel.set()
             for event in self.stops:event.set()
             self.event('cancelling')
+    def blocked_on_storage(self):
+        return self.phase=='blocked' and (self.reason=='disk_protection' or (self.reason or '').startswith('storage_'))
+
     def snapshot(self):
         with self.lock:
             rows=[dict(id=k,**v) for k,v in self.targets.items()]
@@ -124,12 +127,13 @@ class StartupRecovery:
             access=mount.is_dir() and os.access(mount,os.R_OK|os.W_OK)
             from .storage import collection_disk_level,disk_level_with_recovery
             latched=getattr(diag,'disk_protection_latched',None)
-            previous='critical' if latched and latched() else getattr(diag,'_level','unknown')
+            protected=latched() if latched else getattr(diag,'_level',None)=='critical'
+            previous='critical' if protected else 'normal'
             if collection_disk_level(usage.free,usage.total)!='unknown':
                 result.update(storage='accessible' if access else 'unavailable',free_bytes=usage.free,
-                              protected=previous=='critical',disk=disk_level_with_recovery(previous,usage.free,usage.total))
+                              protected=protected,disk=disk_level_with_recovery(previous,usage.free,usage.total))
             # Read-only preflight cannot prove that SQLite can open, lock and write.
-            if previous=='critical' or getattr(diag,'_error',None):
+            if protected or getattr(diag,'_error',None):
                 result['write_pending']=True
         except Exception:result['storage']='unavailable'
         return result
@@ -188,7 +192,7 @@ class StartupRecovery:
             if self.attempt:
                 a=self.attempt
                 with a.lock:
-                    if a.phase=='blocked' and a.reason=='disk_protection':
+                    if a.blocked_on_storage():
                         self._refresh_space(a)
                     return {'startup':a.snapshot()}
             if self.preflight is not None:
@@ -206,7 +210,7 @@ class StartupRecovery:
     def recheck(self):
         with self.lock:
             a=self.attempt
-            if a and a.phase=='blocked' and (a.reason=='disk_protection' or (a.reason or '').startswith('storage_')):
+            if a and a.blocked_on_storage():
                 # Refresh measurements only. Keep the blocked receipt and exact
                 # target identities so retry cannot unexpectedly expand scope.
                 with a.lock:

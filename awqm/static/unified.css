@@ -807,7 +807,9 @@ body[data-screen="noc"] #operator-recent-aps { display:none; }
 .operator-ap-comparison :is(td,th) {white-space: normal; overflow-wrap: anywhere;}
 .operator-ap-compare-worse {background: #d9770636; border-radius: .2rem; padding-inline: .25em;}
 @media (min-width: 1200px) {
-  .operator-ap-comparison {inset-inline: .75rem auto; max-width: 39vw;}
+  .operator-ap-comparison {inset-inline: .75rem auto; max-width: 39vw; max-height: min(55dvh, 32rem);}
+  /* Keep observation times and the comparison criteria visible with both APs. */
+  .operator-ap-comparison :is(td,th) {padding-block: .3rem;}
 }
 .operator-ap-comparison:has(> p:first-child) {width: max-content; max-width: calc(100vw - 1.5rem);}
 /* A comparison can stay open while the operator selects a second AP. On a

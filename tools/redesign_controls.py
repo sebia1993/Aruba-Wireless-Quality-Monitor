@@ -124,7 +124,7 @@ def _verify_start_failure(browser, server):
                         route.continue_()
                     page.unroute("**/api/desktop/devices", delay_start)
                 expect(receipt_panel).to_contain_text("storage_locked")
-                expect(receipt_panel).to_contain_text("진단 DB가 잠겨 있습니다")
+                expect(receipt_panel).to_contain_text("마지막 시작 시 진단 DB 잠금")
                 expect(start).to_be_enabled()
                 expect(page.locator("#notice")).not_to_contain_text("storage_locked")
                 page.evaluate("awqmRefreshDevices()")

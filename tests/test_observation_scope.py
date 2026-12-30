@@ -16,7 +16,8 @@ from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
 from xml.etree import ElementTree
 from awqm.observation_scope import bind_scope
-from awqm.operations_queries import query_fields, read_query, scoped_interests
+from awqm.operations_queries import ap_pin_view, query_fields, read_query, scoped_interests
+from awqm.user_interests import InterestRejected
 from awqm.operations_overview import summarize
 from awqm.rf_store import RFStore
 from awqm.storage import Store
@@ -172,6 +173,28 @@ class ObservationScopeTests(unittest.TestCase):
             data = self.read(f"/api/observations/aps?cluster_group={group}&size=2")
             self.assertEqual(data["total"], 2)
             self.assertEqual({row["controller"] for row in data["rows"]}, set(expected))
+
+    def test_batch_pin_rechecks_membership_and_does_not_fall_back_to_all(self):
+        anchors = {r["controller"]:r["id"] for r in self.view.rows}
+        fields = {"service_scope":"all", "rf_group":self.observed["A"]}
+        def pin(slot, **params):
+            return ap_pin_view(self.view, self.ctx, anchors[slot], params)
+        self.assertIs(pin("A1"), self.view)
+        selected = pin("A1", **fields)
+        self.assertEqual({r["controller"] for r in selected.rows}, set(A))
+        self.assertIsNone(selected.physical_interest_target(anchors["B1"]))
+        self.assertEqual(pin("A1", **fields, controller="A1").registered_controllers, ("A1",))
+        for slot, params in (("B1",fields), ("A1",{**fields,"controller":"A2"}),
+                             ("A1",{**fields,"controller":"B1"}), ("A1",{**fields,"rf_group":"missing"}),
+                             ("B1",{"service_scope":"all","cluster_group":"A"})):
+            with self.assertRaisesRegex(InterestRejected, "ap_scope_changed"):
+                pin(slot, **params)
+        for params in ({"rf_group":self.observed["A"]}, {**fields,"unknown":"B"}, {**fields,"controller":""}):
+            with self.assertRaises(ValueError):
+                pin("A1", **params)
+        self.ctx["registered_controllers"] = B
+        with self.assertRaisesRegex(InterestRejected, "ap_scope_changed"):
+            pin("A1", **fields)
 
     def test_interests_keep_management_list_and_restrict_both_kinds_by_owner(self):
         all_rows = [{"kind": "aps", "id": slot, "controller": slot} for slot in self.slots]
