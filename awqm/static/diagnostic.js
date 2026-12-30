@@ -6661,7 +6661,9 @@ async function renderObservationsHub(parent){
       obsHubState.searchReturnPage=null;
     }
     if(!background)updateSearchNotice();
-    if(background&&body.querySelector("[data-ap-selection] dialog[open]"))return;
+    // A passive publication must not detach the toolbar that owns an
+    // approved batch. User changes and session expiry still invalidate it.
+    if(background&&body.querySelector('[data-ap-selection] dialog[open], [data-ap-selection][aria-busy="true"]'))return;
     const radioGroup=activeKey==="radios"?obsHubState.rfGroup||"":"";
     if(renderedRfGroup!==radioGroup){
       resetOperatorDisplay();
@@ -7414,6 +7416,8 @@ async function renderObservationsHub(parent){
       accept.onclick=async()=>{
         if(!active()||operatorPinMutating||pinning)return;
         pinning=operatorPinMutating=true;batchPin.disabled=true;dialog.close();
+        region.setAttribute("aria-busy","true");
+        total.textContent="AP "+targets.length+"대 고정 중";
         clearOperatorActionUndo("ap-pin");interestSyncSeq++;syncOperatorPins();
         let existing=null;
         const attempted=new Set();
@@ -7452,6 +7456,7 @@ async function renderObservationsHub(parent){
             }
           }
           pinning=false;
+          region.removeAttribute("aria-busy");
           if(region.isConnected)region.updateSelection();
         }
       };
