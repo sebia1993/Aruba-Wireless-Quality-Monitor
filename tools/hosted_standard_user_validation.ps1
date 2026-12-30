@@ -311,8 +311,8 @@ try {
         $proof = $result.previous_rc_upgrade
         $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq $PreviousVersion -and
             $proof.to_version -eq $version -and $proof.baseline_sha256 -eq (Get-FileHash -LiteralPath $previousPath).Hash.ToLowerInvariant()
-        if ($PreviousVersion -in @('1.0.50', '1.0.52', '1.0.62', '1.0.63', '1.0.70', '1.0.74', '1.0.75')) {
-            if ($PreviousVersion -in @('1.0.74', '1.0.75')) {
+        if ($PreviousVersion -in @('1.0.50', '1.0.52', '1.0.62', '1.0.63', '1.0.70', '1.0.74', '1.0.75', '1.0.76')) {
+            if ($PreviousVersion -in @('1.0.74', '1.0.75', '1.0.76')) {
                 $qualified = $qualified -and $proof.independent_exit_confirmed -and $proof.recovery_relaunch_verified
             }
             $qualified = $qualified -and $proof.history_preserved -and

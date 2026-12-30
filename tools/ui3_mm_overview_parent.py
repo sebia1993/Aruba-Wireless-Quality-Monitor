@@ -1,5 +1,7 @@
 """Synthetic Desktop layout backed by real approved show-switches parsing."""
 import argparse
+import csv
+import io
 from itertools import permutations
 import os
 from pathlib import Path
@@ -189,6 +191,47 @@ def verify_single_cluster(root, browser):
             store.close()
 
 
+def verify_cluster_selection(page, group_id, output):
+    """Two APs inside one LC can be compared, exported and pinned without the third."""
+    operations = []
+    def observe(request):
+        if request.url.endswith("/api/desktop/analysis"):
+            operations.append(request.post_data_json)
+    page.on("request", observe)
+    toolbar = page.locator("[data-ap-selection]")
+    expected = {"SYNTHETIC-AP-1", "SYNTHETIC-AP-325"}
+    for name in sorted(expected):
+        page.get_by_label(name+" 선택", exact=True).check()
+    expect(toolbar).to_contain_text("AP 2대 선택")
+    expect(toolbar.get_by_role("button", name="선택 AP 일괄 고정")).to_be_enabled()
+    if output:
+        page.screenshot(path=str(output/"cluster-selected-aps.png"))
+    with page.expect_download() as download:
+        toolbar.get_by_role("button", name="선택 AP CSV 다운로드").click()
+    raw = download.value.path().read_text(encoding="utf-8-sig")
+    rows = list(csv.reader(io.StringIO(raw)))
+    assert len(rows)==3 and {r[0] for r in rows[1:]}==expected
+    toolbar.get_by_role("button", name="선택한 AP 2대 비교").click()
+    compare = page.locator("#operator-ap-comparison")
+    for name in expected:
+        expect(compare.get_by_role("columnheader",name=name,exact=True)).to_be_visible()
+    if output:
+        page.screenshot(path=str(output/"cluster-comparison.png"))
+    compare.get_by_role("button",name="비교 닫기").click()
+    toolbar.get_by_role("button", name="선택 AP 일괄 고정").click()
+    dialog = page.get_by_role("dialog", name="선택 AP 일괄 고정")
+    dialog.get_by_role("button", name="고정", exact=True).click()
+    expect(page.locator("#notice")).to_contain_text("새 고정 2대")
+    expect(page.locator('table[data-column-schema="obs-ap"] .operator-ap-pin[aria-pressed=true]')).to_have_count(2)
+    expect(page.locator("[data-ap-statistics-checkbox]:checked")).to_have_count(0)
+    page.remove_listener("request",observe)
+    for prefix in ("/api/observations/ap?", "/api/observations/aps?"):
+        reads = [q["source"] for q in operations if q["source"].startswith(prefix)]
+        assert reads and all("rf_group="+group_id in path for path in reads)
+    writes = [q["fields"] for q in operations if q["source"]=="/api/interests/add-ap"]
+    assert len(writes)==2 and all(f["rf_group"]==group_id for f in writes)
+
+
 def verify_demo_telemetry(root, browser, output):
     with server(root/"telemetry-host", monitor_factory=OverviewMonitor) as (url, token, devices):
         p = devices.profiles
@@ -349,6 +392,7 @@ def verify_demo_telemetry(root, browser, output):
                     expect(page.locator('[data-filter-key="rf_group"]')).to_have_count(0)
                     if output:
                         page.screenshot(path=str(output/"selected-status.png"))
+                    verify_cluster_selection(page,group_id,output)
                     page.locator("#ap-time-search").click()
                     expect(page.locator("#manual-report-at")).to_be_visible()
                     expect(scope).to_have_value("rf:"+group_id)

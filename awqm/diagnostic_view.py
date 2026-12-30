@@ -1302,6 +1302,7 @@ class DiagnosticView:
                 if not pending:
                     samples=[] if missing_owner else self.store.history(
                         rid,start,end,resolution,limit+1,controller=controller,
+                        **({"include_client_basis":True} if include_radio_clients and resolution=="raw" else {}),
                         **({"windows":windows} if windows is not None else {}))
                     # The desktop writer may stage the requested Radio while we
                     # read the separate raw partition. Discard that result.
@@ -1320,7 +1321,7 @@ class DiagnosticView:
             # Expose the aggregate Radio association count only for the local
             # incident comparison. This is neither a station history nor an AP total.
             if include_radio_clients:
-                fields += ("clients",)
+                fields += ("clients","client_count_basis")
             time_field="observed_at"
         else:
             fields=("band","channel","bucket","bucket_kst","observed","valid","risky","utilization_avg","utilization_min","utilization_max","interference_avg","noise_avg","context_id","source")

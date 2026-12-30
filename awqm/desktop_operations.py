@@ -2113,11 +2113,15 @@ class DesktopOperations:
         if route not in {"/api/interests/add", "/api/interests/add-ap", "/api/interests/remove"}:
             return 404, {"error": "unknown_action"}
         add_ap = route.endswith("/add-ap")
-        if set(fields) != ({"id", "anchor"} if add_ap else {"id"}):
+        required = {"id", "anchor"} if add_ap else {"id"}
+        if not required <= fields.keys() or (not add_ap and fields.keys() != required):
             raise ValueError("Invalid interest")
         ident, view = target_id(fields["id"]), self.diagnostics.view()
         if add_ap:
-            value = self.interests.add_ap("desktop-user", ident, target_id(fields["anchor"]), view)
+            from .operations_queries import ap_pin_view
+            anchor = target_id(fields["anchor"])
+            selected = ap_pin_view(view, self.rf_context, anchor, {k:v for k,v in fields.items() if k not in required})
+            value = self.interests.add_ap("desktop-user", ident, anchor, selected)
         elif route.endswith("/add"):
             value = self.interests.add("desktop-user", ident, view)
         else:

@@ -132,12 +132,38 @@ class DesktopDiskStopPersistenceTests(TestCase):
         self.space.free = 7 * GB
         self.desktop().open_writer(profile())
 
-    def test_first_low_probe_has_no_durable_writer_hold(self):
+    def test_first_low_probe_has_no_writer_hold_with_or_without_restart(self):
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                first = self.desktop()
+                for free in (4 * GB, 5 * GB):
+                    self.space.free = free
+                    with self.assertRaises(ObservationDiskProtection):
+                        first.open_writer(profile())
+                    self.assertFalse(first.disk_protection_latched())
+                    self.assertIsNone(first._runtime)
+                self.space.free = 7 * GB
+                retry = self.desktop() if restart else first
+                retry.open_writer(profile())
+                self.assertEqual(retry.status()['disk_level'], 'limited')
+                retry.close_writer()
+
+    def test_full_state_volume_keeps_actual_writer_hold_even_without_marker(self):
+        first = self.desktop()
+        first.open_writer(profile())
         self.space.free = 4 * GB
+        with patch.object(first._disk_stop, 'mark', side_effect=OSError('full')):
+            with self.assertRaises(ObservationDiskProtection):
+                first.check_ready()
+            first.close_writer()
+        self.assertFalse(first._disk_stop.held())
+        self.assertTrue(first.disk_protection_latched())
+        self.space.free = 10 * GB
         with self.assertRaises(ObservationDiskProtection):
-            self.desktop().open_writer(profile())
-        self.space.free = 7 * GB
-        self.desktop().open_writer(profile())
+            first.open_writer(profile())
+        self.space.free += 1
+        first.open_writer(profile())
+        self.assertFalse(first.disk_protection_latched())
 
     def test_failed_admission_and_space_drop_during_open_keep_the_hold(self):
         self.stop_low()

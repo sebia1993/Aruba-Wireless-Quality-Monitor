@@ -11,7 +11,7 @@ from .manual_history_plan import HistoryPreview,PlanRejected,_canonical_root
 from .manual_history_protection import _backup_binding,_ledger_evidence,_old
 from .model import Radio
 from .retention import _incident_evidence
-from .storage import AGG_COLUMNS,day_start
+from .storage import AGG_COLUMNS, RAW_CLIENT_SCHEMA, client_payload_hash, day_start
 
 
 _MAX_ROWS=250000
@@ -47,14 +47,45 @@ def _storage_mode(path):
     raise PlanRejected("unverified SQLite journal format")
 
 
-def _raw_schema(db):
-    objects=db.execute("SELECT type,name,tbl_name FROM sqlite_schema ORDER BY type,name").fetchall()
-    cols=db.execute("PRAGMA table_xinfo(radio_raw)").fetchall()
+def _raw_schema(db, schema="main"):
+    objects=db.execute(f"SELECT type,name,tbl_name FROM {schema}.sqlite_schema ORDER BY type,name").fetchall()
+    cols=db.execute(f"PRAGMA {schema}.table_xinfo(radio_raw)").fetchall()
+    basis=("table","radio_client_basis_v1","radio_client_basis_v1")
+    has_basis = basis in objects
+    if has_basis:
+        objects.remove(basis)
+        sql=db.execute(f"SELECT sql FROM {schema}.sqlite_schema WHERE name='radio_client_basis_v1'").fetchone()
+        if sql != (RAW_CLIENT_SCHEMA.replace("IF NOT EXISTS ",""),):
+            raise PlanRejected("unknown raw client receipt schema")
     if (objects!=[("index","sqlite_autoindex_radio_raw_1","radio_raw"),("table","radio_raw","radio_raw")]
             or [item[1:] for item in cols]!=[
                  ("radio_id","TEXT",1,None,1,0),("observed_at","INTEGER",1,None,2,0),
                  ("payload","TEXT",1,None,0,0)]):
         raise PlanRejected("unknown raw observation schema")
+    return has_basis
+
+
+def _raw_rows(db, schema="main"):
+    """Bind the optional count receipts to backup, approval and replay.
+    Preserve the original 3-field digest format on legacy partitions.
+    """
+    if not _raw_schema(db,schema):
+        yield from db.execute(f"SELECT radio_id,observed_at,payload FROM {schema}.radio_raw ORDER BY radio_id,observed_at")
+        return
+    db.create_function("awqm_payload_hash",1,client_payload_hash,deterministic=True)
+    remaining=db.execute(f"SELECT count(*) FROM {schema}.radio_client_basis_v1").fetchone()[0]
+    for rid,at,payload,direct in db.execute(f"""SELECT radio_id,observed_at,payload,direct
+            FROM {schema}.radio_raw LEFT JOIN {schema}.radio_client_basis_v1
+            ON payload_hash=awqm_payload_hash(payload) ORDER BY radio_id,observed_at"""):
+        if direct is not None:
+            if type(direct) is not int or direct not in (0,1):
+                raise PlanRejected("invalid client receipt")
+            remaining-=1
+            yield rid,at,payload,direct
+        else:
+            yield rid,at,payload
+    if remaining:
+        raise PlanRejected("orphaned raw client receipt")
 
 
 def _raw_row(row,start,end):
@@ -166,13 +197,11 @@ def review_raw_date_backup(state,backup,plan,*,owner,quiescent,wall_clock=time):
                     raise PlanRejected("raw observation evidence unavailable")
                 count=0
                 with _read(live/raw_name,deadline,active) as a,_read(backup/raw_name,deadline,active) as b:
-                    _raw_schema(a);_raw_schema(b)
-                    stmt="SELECT radio_id,observed_at,payload FROM radio_raw ORDER BY radio_id,observed_at"
-                    for left,right in zip_longest(a.execute(stmt),b.execute(stmt)):
+                    for left,right in zip_longest(_raw_rows(a),_raw_rows(b)):
                         count+=1
                         if left is None or left!=right or count>live_state[2] or not active():
                             raise PlanRejected("verified raw observations differ")
-                        _raw_row(left,start,end)
+                        _raw_row(left[:3],start,end)
                 if count!=live_state[2]:
                     raise PlanRejected("reviewed raw count changed")
                 for label in ("5m","1h"):

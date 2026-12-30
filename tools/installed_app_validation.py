@@ -1619,6 +1619,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     pinned_releases = {
+        "59eeb76a24ec57d1fda4f75c8b1feee7adc7dda1efdbd72d8a1a1f27c1f7315e": "1.0.76",
         "a0036bab50a3d2e982cf6e2bf3aeed2234169763b188b763a6aae495cc422d75": "1.0.75",
         "8b8f967a81a36c160591c0813dcd1f2580290f015ba1c8236faf11a3752704ba": "1.0.74",
         "4afab1b0944a615bac593538bbc150e81e2f73b0af306aeb49a093569eb772d1": "1.0.70",
@@ -1641,7 +1642,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     if tuple(map(int, candidate_version.split("."))) <= tuple(map(int, prior_version.split("."))):
         raise RuntimeError("Candidate must be newer than the previous release")
 
-    live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63", "1.0.70", "1.0.74", "1.0.75")
+    live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63", "1.0.70", "1.0.74", "1.0.75", "1.0.76")
     ui3 = prior_version == "1.0.29"
     hosts = [profile["host"], "192.0.2.6"] if ui3 else [profile["host"]]
     groups = [{"id": "ha-preview", "name": "Preview HA", "type": "ha",
@@ -1768,7 +1769,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
                 raise RuntimeError("Historical radio data changed during the live upgrade")
             result.update(exit_proof, history_preserved=True, database_writers_released=True,
                           unresponsive_fixture=unresponsive)
-            if prior_version in ("1.0.74", "1.0.75"):
+            if prior_version in ("1.0.74", "1.0.75", "1.0.76"):
                 progress("verifying independent relaunch, declined force and confirmed force")
                 for trial in (True, False):
                     validate(application, application, expected_profile=profile, progress=progress,

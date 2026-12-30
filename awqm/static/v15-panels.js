@@ -930,7 +930,7 @@ window.AwqmV15Panels = (() => {
   const startupPhases={checking:"저장소와 로컬 수집 상태 확인 중",ready:"정기 수집 준비 완료",preflight:"사전 확인 중",ownership:"수집 권한 확인 중",
     database:"DB 검사 중",recovering:"자동 복구 중",authentication:"장비 인증 중",first_collection:"첫 수집 진행 중",waiting_result:"첫 수집 결과 확인 대기",
     cancelling:"시작 취소 처리 중",cancelled:"정기 수집 시작 취소",blocked:"정기 수집 시작 보류",complete:"첫 수집 결과 확인",unchanged:"기존 수집 상태 유지"};
-  const startupReason={storage_locked:"진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝나면 대상을 확인하고 다시 시작하세요.",
+  const startupReason={storage_locked:"진단 DB가 잠겨 있습니다.",
     owner_active:"다른 수집기가 동작 중입니다. 기존 수집기 상태를 확인하세요.",owner_unavailable:"수집 권한 확인 불가",service_active:"Windows 서비스가 동작 중입니다.",service_unknown:"이 PC의 구버전 설치 상태를 관리자에게 확인하세요.",
     close_unconfirmed:"기존 SSH 연결 종료를 확인할 수 없습니다.",handoff_pending:"수집 연결 종료 중입니다.",storage_check_timeout:"DB 검사 미완료. 손상으로 확인된 것은 아닙니다.",
     database_integrity_failed:"DB 무결성 검사 실패. 원본을 보존하고 복구 절차를 확인하세요.",disk_protection:"저장 공간 부족. 필요한 공간을 확보하세요. 이력은 자동 삭제하지 않습니다.",
@@ -1017,8 +1017,8 @@ window.AwqmV15Panels = (() => {
     if(showSpace&&!p.checking){
       if(spaceUnknown)diskWarning="저장 경로나 여유 공간을 확인할 수 없습니다. 드라이브 연결과 쓰기 권한을 확인하세요.";
       else if(p.disk==="critical")diskWarning="여유 공간 "+remaining+" · "+
-        (p.protected||r.reason==="disk_protection"?"수집 보호 중지 상태입니다. 10 GB를 초과하도록 공간을 확보한 뒤 저장 상태를 다시 확인하세요.":
-          "5 GB 이하로 수집을 시작할 수 없습니다. 5 GB를 초과하도록 공간을 확보한 뒤 저장 상태를 다시 확인하세요.");
+        (p.protected?"수집 보호 중지 상태입니다. 10 GB를 초과하도록 공간을 확보하세요. 여유 공간은 자동으로 갱신됩니다.":
+          "5 GB 이하로 수집을 시작할 수 없습니다. 5 GB를 초과하도록 공간을 확보하세요. 여유 공간은 자동으로 갱신됩니다.");
       else if(["warning","limited"].includes(p.disk))diskWarning="여유 공간 "+remaining+" · 20 GB 이하 주의 · 5 GB 이하에서 수집을 중지합니다.";
     }
     const key=JSON.stringify([r.id,phase,r.reason,r.retry,r.targets,r.events,{...p,free_bytes:remaining},startupOpts?.headerControl?.state,otherRequest]);
@@ -1035,7 +1035,7 @@ window.AwqmV15Panels = (() => {
     if(showSpace){
       if(p.checking)children.push(el("p","저장 상태 확인 중"));
       else if(!spaceUnknown&&p.disk!=="critical"){
-        const writeCheck=p.write_pending||storageFailure?"수집을 다시 시작할 때 저장소 쓰기 상태를 확인합니다.":"수집 시작 시 저장소 쓰기 상태를 확인합니다.";
+        const writeCheck=p.write_pending||storageFailure?"여유 공간이 시작 기준을 충족합니다. 수집을 다시 시작할 때 저장소 쓰기 상태를 확인합니다.":"수집 시작 시 저장소 쓰기 상태를 확인합니다.";
         children.push(el("p",(diskWarning?"":"여유 공간 "+remaining+" · ")+writeCheck));
       }
       if(!["available","active"].includes(p.local))children.push(el("p","로컬 수집 확인 필요"));
@@ -1059,18 +1059,20 @@ window.AwqmV15Panels = (() => {
       const labels=["사전 확인","수집 권한","DB 무결성 검사","장비 인증","첫 수집"];
       const steps=el("ol",null,"startup-steps");phases.forEach((x,i)=>{const item=el("li",labels[i]);if(x===phase||(x==="database"&&phase==="recovering")||(x==="first_collection"&&phase==="waiting_result"))item.setAttribute("aria-current","step");steps.append(item);});children.push(steps);
       if(phase==="database")children.push(el("p","기존 이력 DB를 검사하고 있습니다. 검사가 끝나면 장비 인증을 시작합니다."));
-      if(phase==="recovering")children.push(el("p",`${r.retry} / ${r.max_retries}회 재시도 중 · 잠금 해제 후 DB와 권한을 다시 확인합니다. storage_locked`));
+      if(phase==="recovering")children.push(el("p",`${r.retry} / ${r.max_retries}회 재시도 중 · 잠금 해제 후 DB와 권한을 다시 확인합니다.`));
     }
-    if(r.reason&&!(storageFailure&&p.rechecked)&&!(r.reason==="disk_protection"&&p.disk==="critical"))
+    if(r.reason&&r.reason!=="disk_protection"&&!(storageFailure&&r.reason==="storage_locked"))
       children.push(el("p",startupReason[r.reason]||"현재 단계와 오류 코드, 저장소 및 수집 상태를 확인하세요."));
     if(phase==="blocked"){
-      const reason=r.reason==="disk_protection"?"저장 공간 보호 중지":r.reason;
+      // Capacity checks do not clear a prior DB error or prove that the lock is gone.
+      const reason=r.reason==="disk_protection"?(p.protected?"저장 공간 보호 중지":"시작 시 저장 공간 부족"):
+        r.reason==="storage_locked"?"마지막 시작 시 진단 DB 잠금":storageFailure?"저장소 확인 필요":r.reason;
       children.push(el("p",`${reason} · 발생 시각 ${kstTime(r.failure_at||r.at)} · 중단 단계 ${startupPhases[r.blocked_stage]||"확인 필요"} · 재시도 ${r.retry}/${r.max_retries}`));
       const recoverable={storage_locked:"다시 시작할 대상 확인",storage_check_timeout:"다시 시작할 대상 확인",owner_active:"상태 다시 확인",owner_unavailable:"상태 다시 확인",service_active:"상태 다시 확인",service_unknown:"상태 다시 확인",close_unconfirmed:"상태 다시 확인"};
-      if(r.selected&&!cannotStart){
+      if(r.selected&&!cannotStart&&!p.checking){
         // A blocked selection must be checked against its original target set.
         children.push(btn(otherRequest?"다른 요청의 장비 확인":"선택한 장비 다시 확인",()=>window.awqmPreviewSelectedRetry?.(r.id)));
-      }else if(!outside&&recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
+      }else if(!r.selected&&!outside&&!cannotStart&&!p.checking&&recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
         if(recoverable[r.reason]==="상태 다시 확인"){
           ++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_recheck"});startupReceipt=result.startup;paintStartup();
         }else document.getElementById("header-collection-action")?.click();

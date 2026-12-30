@@ -3631,9 +3631,14 @@ function comparisonContext(){
   return operatorApContextUsable()&&recentApController()!==null&&
     ["overview","observations","incidents"].includes(view);
 }
+// Recent AP shortcuts have no cluster key. The physical list has its own
+// server-resolved scope, independent of those account-wide shortcuts.
+function apSelectionContext(){
+  return operatorApContextUsable()&&view==="observations"&&observationKey()==="ap";
+}
 function renderApComparison(){
   $("operator-ap-comparison")?.remove();
-  if(!apComparison.length||!comparisonContext())return;
+  if(!apComparison.length||!(comparisonContext()||apSelectionContext()))return;
   const panel=el("section",null,"operator-ap-comparison");
   panel.id="operator-ap-comparison";
   panel.setAttribute("aria-label","물리 AP 비교");
@@ -6661,8 +6666,8 @@ async function renderObservationsHub(parent){
       obsHubState.searchReturnPage=null;
     }
     if(!background)updateSearchNotice();
-    // A passive publication must not detach the toolbar that owns an
-    // approved batch. User changes and session expiry still invalidate it.
+    // Keep the toolbar attached while a selection action is in flight.
+    // User changes and session expiry still invalidate it.
     if(background&&body.querySelector('[data-ap-selection] dialog[open], [data-ap-selection][aria-busy="true"]'))return;
     const radioGroup=activeKey==="radios"?obsHubState.rfGroup||"":"";
     if(renderedRfGroup!==radioGroup){
@@ -6805,6 +6810,7 @@ async function renderObservationsHub(parent){
     const first=!!body.querySelector(".operator-initial-wait");
     const stopSkeleton=first?operatorSkeleton(body,()=>!expired&&reqId===obsHubState.serial&&hub.isConnected):()=>{};
     body.setAttribute("aria-busy","true");
+    body.querySelector("[data-ap-selection]")?.updateSelection();
     body.toggleAttribute("data-operator-refreshing",background&&!first);
     if(background&&!first)showOperatorCollection();
     const retained=retainedObservationFrame;
@@ -6905,7 +6911,7 @@ async function renderObservationsHub(parent){
             data.down_inventory?"현재 Down 보고 "+data.down_inventory.total+"건 · 첫 관측 0초 포함":"현재 Down 인벤토리 확인 불가";
           updateQuickControls();
           showRadioCount(data);
-          renderObsApPhysicalBody(nextBody,data);
+          renderObsApPhysicalBody(nextBody,data,endpoint+"?"+params);
         }else if(obsHubState.apSubView==="radios"){
           statusLine.textContent="전체 Radio 비교 · 총 "+data.total+"개 Radio · 게시 "+kst(data.published_at);
           if(groupSel){
@@ -7023,6 +7029,7 @@ async function renderObservationsHub(parent){
         sortStatus.textContent="";
         sortStatus.hidden=true;
         body.setAttribute("aria-busy","false");
+        body.querySelector("[data-ap-selection]")?.updateSelection();
         body.removeAttribute("data-operator-refreshing");
         showOperatorCollection();
         if(investigationAnchor)restoreInvestigationAnchor(investigationAnchor);
@@ -7352,7 +7359,7 @@ async function renderObservationsHub(parent){
     return badge;
   }
 
-  function apSelectionToolbar(data,rows){
+  function apSelectionToolbar(data,rows,listPath){
     const region=el("section",null,"ap-selection-toolbar");
     // Only the current rendered rows may be used after a background publication.
     region.awqmLiveHost=true;
@@ -7369,22 +7376,51 @@ async function renderObservationsHub(parent){
     const pinReady=chosen=>chosen.length>0&&chosen.length<=INTEREST_LIMIT&&
       new Set(chosen.map(row=>row.interest_group_id)).size===chosen.length&&
       chosen.every(row=>interestKey("aps",row.interest_group_id)&&interestKey("radios",row.anchor_radio_id));
-    let comparing=false, pinning=false, exporting=false, selectionVersion=0;
+    let pinning=false, selectionVersion=0;
     const scopeAtRender=apSelectionScope;
-    const usable=()=>!expired&&region.isConnected&&comparisonContext()&&scopeAtRender&&
-      scopeAtRender===apSelectionScope&&!document.body.dataset.sessionPending&&
+    const scopeFields=()=>applyObservationScope(new URLSearchParams());
+    const filters=scopeFields(), narrowed=filters.size>1||filters.get("service_scope")!=="all";
+    const matchesScope=record=>{
+      if(!narrowed)return true;
+      const s=record?.observation_scope;
+      return s&&!s.problem&&Array.isArray(s.controllers)&&s.controllers.length>0&&
+        ["service_scope","rf_group","cluster_group","management_area"].every(key=>s[key]===(filters.get(key)||""))&&
+        (!filters.has("controller")||s.controllers.length===1&&s.controllers[0]===filters.get("controller"));
+    };
+    const validScope=()=>apSelectionContext()&&scopeAtRender&&scopeAtRender===apSelectionScope&&
+      filters.toString()===scopeFields().toString()&&matchesScope(data);
+    const usable=()=>region.isConnected&&validScope()&&
       !obsHubState.debounceTimer&&body.getAttribute("aria-busy")!=="true";
+    const startAction=()=>{
+      region.setAttribute("aria-busy","true");
+      compare.disabled=batchPin.disabled=exportSelected.disabled=true;
+    };
+    const finishAction=()=>{
+      region.removeAttribute("aria-busy");
+      if(region.isConnected)region.updateSelection();
+    };
     clear.type=compare.type=batchPin.type=exportSelected.type="button";
     exportSelected.onclick=async()=>{
       if(exportSelected.disabled||!usable())return;
       const scope=apListReadingScope(), selection=selectionVersion;
       const active=()=>usable()&&scope===apListReadingScope()&&
         selection===selectionVersion&&!document.body.dataset.sessionPending;
-      exporting=true;exportSelected.disabled=true;
+      startAction();
       const anchor=el("a");let url;
       try{
         if((!desktopHost&&!await checkSession())||!active())return;
-        const csv=unified.operatorSelectedApCsv(selectedRows(),data);
+        const chosen=selectedRows();
+        if(narrowed){
+          // Keep the displayed snapshot, but do not export it after a change
+          // of membership or a move off the server-authorized list.
+          const current=await readScoped(listPath);
+          if(!active())return;
+          const allowed=new Set(current?.rows?.map(row=>row.id));
+          if(!matchesScope(current)||chosen.some(row=>!allowed.has(row.id))){
+            notice("선택한 범위에서 AP를 확인할 수 없습니다. 목록을 새로고침한 후 다시 선택하세요.");return;
+          }
+        }
+        const csv=unified.operatorSelectedApCsv(chosen,data);
         if(!csv){notice("현재 선택의 안전한 내보내기를 확인하지 못했습니다.");return;}
         url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
         anchor.href=url;anchor.download="AWQM-selected-APs.csv";anchor.hidden=true;
@@ -7393,7 +7429,7 @@ async function renderObservationsHub(parent){
       finally{
         anchor.remove();
         if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);
-        if(region.isConnected){exporting=false;region.updateSelection();}
+        finishAction();
       }
     };
     batchPin.onclick=()=>{
@@ -7415,11 +7451,10 @@ async function renderObservationsHub(parent){
       dialog.addEventListener("close",()=>{dialog.remove();if(active()&&!batchPin.disabled)batchPin.focus();},{once:true});
       accept.onclick=async()=>{
         if(!active()||operatorPinMutating||pinning)return;
-        pinning=operatorPinMutating=true;batchPin.disabled=true;dialog.close();
-        region.setAttribute("aria-busy","true");
+        pinning=operatorPinMutating=true;startAction();dialog.close();
         total.textContent="AP "+targets.length+"대 고정 중";
         clearOperatorActionUndo("ap-pin");interestSyncSeq++;syncOperatorPins();
-        let existing=null;
+        let existing=null, stopped="";
         const attempted=new Set();
         try{
           if(!await loadOperatorPins(true)||!active()){
@@ -7435,10 +7470,12 @@ async function renderObservationsHub(parent){
             attempted.add(target.id);
             const response=await hostFetch("/api/interests/add-ap",{
               method:"POST",cache:"no-store",headers:{"Content-Type":"application/x-www-form-urlencoded"},
-              body:new URLSearchParams({csrf,...target}),
+              body:new URLSearchParams({csrf,...target,...(narrowed?Object.fromEntries(filters):{})}),
             });
             const answer=await response.json();
-            if([401,403,429].includes(response.status)||["interest_limit_reached","interest_store_full"].includes(answer.error))break;
+            if(answer.error==="ap_scope_changed")stopped=" 선택한 범위에서 AP 소속을 확인할 수 없습니다. 목록을 새로고침하세요.";
+            if(answer.error==="interest_limit_reached")stopped=" 계정의 관심 목록이 가득 찼습니다. 최대 "+INTEREST_LIMIT+"개까지 고정할 수 있습니다.";
+            if(!response.ok||answer.error)break;
           }
         }catch{
           // A response may fail after committing. Re-read, do not retry blindly.
@@ -7450,14 +7487,13 @@ async function renderObservationsHub(parent){
                 const confirmed=recovered&&operatorPinRows?operatorPinRows.filter(row=>attempted.has(row.id)).length:0;
                 const unconfirmed=targets.length-existing-confirmed;
                 notice("일괄 고정 결과: 새 고정 "+confirmed+"대 · 이미 고정 "+existing+"대"+
-                  (unconfirmed>0?" · 미저장 또는 미확인 "+unconfirmed+"대":"")+".");
+                  (unconfirmed>0?" · 미저장 또는 미확인 "+unconfirmed+"대":"")+"."+stopped);
               }
               operatorPinMutating=false;syncOperatorPins();
             }
           }
           pinning=false;
-          region.removeAttribute("aria-busy");
-          if(region.isConnected)region.updateSelection();
+          finishAction();
         }
       };
       region.append(dialog);dialog.showModal();cancel.focus();
@@ -7469,7 +7505,7 @@ async function renderObservationsHub(parent){
       const active=()=>usable()&&scope===apListReadingScope()&&
         chosen===selectionVersion&&ids.every(id=>apSelection.has(id));
       if(!scope||ids.length!==2||new Set(ids).size!==2||!ids.every(id=>unified.operatorApToken(id)))return;
-      comparing=true;compare.disabled=true;
+      startAction();
       try{
         if((!desktopHost&&!await checkSession())||!active())return;
         const details=await Promise.all(ids.map(id=>{
@@ -7478,14 +7514,14 @@ async function renderObservationsHub(parent){
           return request("/api/observations/ap?"+applyObservationScope(query));
         }));
         if(!active())return;
-        const snapshots=details.map((detail,i)=>detail?.id===ids[i]?
+        const snapshots=details.map((detail,i)=>matchesScope(detail)&&detail?.id===ids[i]?
           unified.operatorApComparisonSnapshot(detail,operatorRepresentativeRadio(detail)):null);
         if(snapshots.some(value=>!value)){
           notice("선택한 두 AP의 현재 식별을 확인하지 못해 비교하지 않았습니다.");return;
         }
         apComparison=snapshots;apComparisonCollapsed=false;renderApComparison();
       }catch{if(active())notice("선택한 AP 비교에 필요한 관측값을 불러오지 못했습니다.");}
-      finally{if(region.isConnected){comparing=false;region.updateSelection();}}
+      finally{finishAction();}
     };
     clear.onclick=()=>{
       apSelection.clear();
@@ -7493,14 +7529,27 @@ async function renderObservationsHub(parent){
       region.updateSelection();
       body.querySelector("[data-ap-statistics-checkbox]")?.focus({preventScroll:true});
     };
-    region.append(total,compare,batchPin,exportSelected,clear);
+    const hint=el("small");
+    hint.setAttribute("role","status");
+    region.append(total,compare,batchPin,exportSelected,clear,hint);
     region.updateSelection=()=>{
-      const selected=rows.filter(row=>apSelection.has(row.id));
+      const selected=selectedRows(), valid=validScope(), ready=pinReady(selected);
+      const identified=selected.every(row=>unified.operatorApToken(row.id));
       selectionVersion++;
-      compare.disabled=comparing||selected.length!==2||!comparisonContext()||
-        selected.some(row=>!unified.operatorApToken(row.id));
-      batchPin.disabled=pinning||operatorPinMutating||!comparisonContext()||!pinReady(selected);
-      exportSelected.disabled=exporting||!comparisonContext()||!selected.length||selected.length>200;
+      const busy=region.hasAttribute("aria-busy")||body.getAttribute("aria-busy")==="true";
+      compare.disabled=busy||selected.length!==2||!valid||!identified;
+      batchPin.disabled=busy||operatorPinMutating||!valid||!ready;
+      exportSelected.disabled=busy||!valid||!identified||!selected.length||selected.length>200;
+      const reasons=[];
+      if(!valid||!identified)reasons.push("선택 범위와 AP를 확인할 수 없습니다. 목록을 새로고침하세요.");
+      else{
+        if(selected.length!==2)reasons.push("비교하려면 AP 2대를 선택하세요.");
+        if(selected.length>INTEREST_LIMIT)reasons.push("일괄 고정은 최대 "+INTEREST_LIMIT+"대까지 가능합니다.");
+        else if(!ready)reasons.push("고정할 AP의 식별 정보를 확인할 수 없습니다.");
+        if(selected.length>200)reasons.push("CSV는 최대 200대까지 저장할 수 있습니다.");
+      }
+      hint.textContent=reasons.join(" ");
+      hint.hidden=!hint.textContent;
       total.textContent="AP "+selected.length+"대 선택";
       region.hidden=!selected.length;
     };
@@ -7556,7 +7605,7 @@ async function renderObservationsHub(parent){
     return box;
   }
 
-  function renderObsApPhysicalBody(target,data){
+  function renderObsApPhysicalBody(target,data,listPath){
     if(data.scope==="explicit_inventory_down_only"){
       target.replaceChildren(renderApInventoryDown(data));
       return;
@@ -7593,7 +7642,7 @@ async function renderObservationsHub(parent){
     const rows=data.rows||[];
     const availableIds=new Set(rows.map(row=>row.id));
     for(const id of apSelection)if(!availableIds.has(id))apSelection.delete(id);
-    const selectionBar=apSelectionToolbar(data,rows);
+    const selectionBar=apSelectionToolbar(data,rows,listPath);
     out.push(selectionBar);
     const expandable=rows.filter(ap=>!ap.ledger_only&&ap.operator_reading?.band_readings?.length);
     if(expandable.length){
@@ -10183,7 +10232,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
   const historyRank={danger:0,watch:1,normal_reference:2};
   const historyTime=stamp=>new Date((stamp+32400)*1000).toISOString().slice(0,19).replace("T"," ");
   // Use the classification stored with the sample, never today's display thresholds.
-  function historyPoint(key,point,win){
+  function historyPoint(key,point,win,showName=false){
     const node=el("span",null,"history-reading");
     if(!point){node.textContent="—";return node;}
     const [,name,unit]=historyMetrics.find(([metric])=>metric===key);
@@ -10196,6 +10245,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     appendRfBar(value,key,point.value,point.level,"history-percent");
     node.append(value,el("time",when),el("small",historyGrades[point.level]||"당시 기준 미확인"));
     const radio=[point.band,Number.isSafeInteger(point.channel)?"CH "+point.channel:""].filter(Boolean);
+    if(showName&&point.ap_name)radio.push("당시 "+point.ap_name);
     if(radio.length)node.append(el("span",radio.join(" · "),"history-radio"));
     node.dataset.level=point.level||"unknown";
     node.title=[full+" KST",point.controller||"당시 소속 확인 불가",point.band].filter(Boolean).join(" · ");
@@ -10260,10 +10310,15 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     return labels;
   }
 
-  function periodComparison(row,win,radioSuffix=""){
+  function periodApLabel(current,names=[],more=false){
+    return names.length?"당시 "+names.slice(0,3).join(" / ")+(more||names.length>3?" 외":"")+" · 현재 "+current:current;
+  }
+
+  function periodComparison(row,win,radioSuffix="",grouped=false){
     const block=el("div",null,"report-radio-comparison");
     const changed=row.recent?.band&&row.period_bands?.length&&!row.period_bands.includes(row.recent.band);
-    block.append(el("h5",row.ap_name+" · "+(changed?"당시 ":"")+periodBand(row)+radioSuffix));
+    const prefix=grouped&&row.previous_ap_names?.length?"":periodApLabel(row.ap_name,row.previous_ap_names,row.more_ap_names)+" · ";
+    block.append(el("h5",prefix+(changed?"당시 ":"")+periodBand(row)+radioSuffix));
     if(Number.isSafeInteger(win.report_at)){
       const sides=[["before","발생 전"],["at","발생 시각"],["after","발생 후"],["recent","최근 측정"]];
       const points=sides.map(([side,label])=>{
@@ -10282,6 +10337,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
           return [stamp,"—","—","—","—","—"];
         }
         stamp.append(el("small",(point.band||"대역 미확인")+" · "+(point.controller||"당시 소속 확인 불가")));
+        if(row.multiple_period_names&&point.ap_name)stamp.append(el("small","당시 "+point.ap_name));
         if(point.policy_unknown)stamp.append(el("small","당시 기준 미확인"));
         const values=historyMetrics.map(([key,,unit])=>{
           const cell=el("span",Number.isFinite(point[key])?point[key]+unit:"미측정");
@@ -10290,18 +10346,21 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
           if(level==="danger"||level==="watch")cell.append(el("small",historyGrades[level]));
           return cell;
         });
-        return [stamp,point.channel??"미측정",...values,point.clients==null?"미측정":point.clients+"대"];
+        const count=point.client_count_unconfirmed?"확인 불가":point.clients==null?"미측정":point.clients+"대";
+        return [stamp,point.channel??"미측정",...values,count];
       });
       block.append(historyTable(["측정 시각 (KST)","채널","사용률","간섭률","잡음","단말"],points));
+      if(points.some(cells=>cells[5]==="확인 불가"))
+        block.append(el("p","해당 시각에 대역별로 측정한 단말 수인지 확인되지 않는 값은 제외했습니다.","obs-note"));
     }
     const peaks=el("div",null,"history-peaks");
     for(const [key] of historyMetrics){
       const top=row.metric_peaks?.[key],alert=row.metric_alerts?.[key];
       if(!top)continue;
       const item=el("div");
-      item.append(historyPoint(key,top,win),el("small",top.controller||"당시 소속 확인 불가"));
+      item.append(historyPoint(key,top,win,row.multiple_period_names),el("small",top.controller||"당시 소속 확인 불가"));
       if(alert&&alert.at!==top.at){
-        item.append(historyPoint(key,alert,win),el("small",alert.controller||"당시 소속 확인 불가"));
+        item.append(historyPoint(key,alert,win,row.multiple_period_names),el("small",alert.controller||"당시 소속 확인 불가"));
       }
       peaks.append(item);
     }
@@ -10345,7 +10404,10 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     for(const ap of list)names.set(ap.name,(names.get(ap.name)||0)+1);
     for(const ap of list){
       const owner=ap.owners.size?[...ap.owners].sort().join(" / "):"당시 소속 확인 불가";
-      ap.label=ap.name+(names.get(ap.name)>1?" · "+owner:"");
+      const previous=[...new Set(ap.radios.flatMap(row=>row.previous_ap_names||[]))];
+      ap.multipleNames=previous.length>1||ap.radios.some(row=>row.multiple_period_names);
+      ap.label=periodApLabel(ap.name,previous,ap.radios.some(row=>row.more_ap_names))+
+        (names.get(ap.name)>1?" · "+owner:"");
     }
     list.sort((a,b)=>a.priority-b.priority||historyNameOrder.compare(a.name,b.name)||a.id.localeCompare(b.id));
     return {list,unidentified};
@@ -10443,7 +10505,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
         const points=el("div",null,"history-points");
         for(const [key] of historyMetrics){
           const point=ap.points[key];
-          if(point&&(ap.status!=="review"||["watch","danger"].includes(point.level)))points.append(historyPoint(key,point,win));
+          if(point&&(ap.status!=="review"||["watch","danger"].includes(point.level)))points.append(historyPoint(key,point,win,ap.multipleNames));
         }
         return [button,status,points.childElementCount?points:"—"];
       });
@@ -10457,7 +10519,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
         panel.append(el("h4",selected.label+(event?" · 발생 시각 "+historyTime(win.report_at)+" KST":" · 기간별 측정값")));
         if(event)panel.append(el("p","발생 전·후는 가장 가까운 측정값입니다. 최근 측정값은 조회 기간 판정에 포함하지 않습니다.","obs-note"));
         const radioLabel=comparisonRadioLabels(selected.radios);
-        for(const row of selected.radios)panel.append(periodComparison(row,win,radioLabel.get(row.radio_id)));
+        for(const row of selected.radios)panel.append(periodComparison(row,win,radioLabel.get(row.radio_id),!selected.multipleNames));
         const open=el("button","AP 상세 보기");open.type="button";
         const source=selected.radios.find(row=>row.radio_id===origin?.dataset.resultRadio)||selected.radios[0];
         open.dataset.resultRadio=source.radio_id;
@@ -10507,7 +10569,8 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     const findings=rows.slice(pageIndex*50,(pageIndex+1)*50);
     const radioLabel=comparisonRadioLabels(rows);
     const detailsFor=row=>{
-      const name=row.ap_name+" · "+periodBand(row)+(radioLabel.get(row.radio_id)||"");
+      const name=periodApLabel(row.ap_name,row.previous_ap_names,row.more_ap_names)+" · "+
+        periodBand(row)+(radioLabel.get(row.radio_id)||"");
       if(detail||!unified.operatorApToken(row.physical_ap_id)||!row.controller||!Number.isSafeInteger(win.report_at))return name;
       const link=el("button",name);link.type="button";
       link.title="이 AP의 발생 시각 전후 조회";
@@ -10637,9 +10700,10 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
           const reasonNote=el("small",prec.reason_label||"","manual-precision-reason");
           ctrlCell.append(reasonNote);
           const metrics=el("div",null,"history-points");
-          for(const [key] of historyMetrics)metrics.append(historyPoint(key,item.metric_peaks?.[key],win));
+          for(const [key] of historyMetrics)metrics.append(historyPoint(key,item.metric_peaks?.[key],win,item.multiple_period_names));
           return [
-            item.ap_name,item.period_controllers?.join(" / ")||"미확인",periodBand(item)+(radioLabel.get(item.radio_id)||""),
+            periodApLabel(item.ap_name,item.previous_ap_names,item.more_ap_names),
+            item.period_controllers?.join(" / ")||"미확인",periodBand(item)+(radioLabel.get(item.radio_id)||""),
             (manualFindingLabels[item.status]||"판정 보류")+(item.incomplete_samples&&item.status!=="incomplete"?" · 일부 지표 미측정":""),
             item.samples+" ("+item.danger_samples+"/"+item.watch_samples+"/"+item.incomplete_samples+")",
             metrics,cands,ctrlCell,

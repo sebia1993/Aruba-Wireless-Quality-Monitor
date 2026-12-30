@@ -15,7 +15,7 @@ import sqlite3
 
 from .manual_history_evidence import _closed_file,_unique
 from .manual_history_plan import PlanRejected,_canonical_root,_date
-from .manual_history_raw_review import _raw_row,_raw_schema,_storage_mode
+from .manual_history_raw_review import _raw_row,_raw_rows,_raw_schema,_storage_mode
 from .storage import day_start
 
 # Candidate-only qualification: actual authenticated HTTP + native raw
@@ -127,7 +127,7 @@ def _hash_rows(rows,target,allowed):
         n+=1
         if n>target.manifest[2] or allowed() is not True:
             raise PlanRejected("selected raw observation changed")
-        _raw_row(row,start,start+86400)
+        _raw_row(row[:3],start,start+86400)
         digest.update((json.dumps(row,ensure_ascii=True,separators=(",",":"))+"\n").encode("ascii"))
     return n,digest.hexdigest()
 
@@ -191,11 +191,9 @@ def _opened_shards(db,members,intent,allowed):
 def _classify(db,intent,names,allowed):
     flags=[]
     for t in intent.targets:
-        table=f"{names[t.day]}.radio_raw"
         manifest=db.execute("SELECT revision,completed_revision,raw_count,retired FROM main.aggregate_manifest WHERE day=?",
                             (t.day,)).fetchone()
-        rows=db.execute(f"SELECT radio_id,observed_at,payload FROM {table} ORDER BY radio_id,observed_at")
-        count,digest=_hash_rows(rows,t,allowed)
+        count,digest=_hash_rows(_raw_rows(db,names[t.day]),t,allowed)
         if (manifest,count,digest)==(t.manifest,t.manifest[2],t.rows_hash):
             flags.append("rolled_back")
         elif manifest==(*t.manifest[:3],1) and count==0:
@@ -224,9 +222,11 @@ def execute_raw_delete_candidate(root,intent,*,held,trace=None):
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM main.pending LIMIT 1").fetchone() or _classify(db,intent,names,active)!="rolled_back":
                 raise PlanRejected("raw before state changed")
+            receipt_shards={name for name in names.values() if _raw_schema(db,name)}
             def authorizer(op,table,column,schema,trigger):
                 ok=(trigger is None and ((schema in names.values() and table=="radio_raw"
                     and (op==sqlite3.SQLITE_DELETE or op==sqlite3.SQLITE_READ and column=="observed_at"))
+                    or (schema in receipt_shards and table=="radio_client_basis_v1" and op==sqlite3.SQLITE_DELETE)
                     or (schema=="main" and table=="aggregate_manifest"
                     and (op==sqlite3.SQLITE_UPDATE and column=="retired" or op==sqlite3.SQLITE_READ
                          and column in ("day","retired","revision","completed_revision","raw_count")))))
@@ -239,6 +239,10 @@ def execute_raw_delete_candidate(root,intent,*,held,trace=None):
                     start=day_start(t.day)
                     removed=db.execute(f"DELETE FROM {names[t.day]}.radio_raw WHERE observed_at>=? AND observed_at<?",
                                        (start,start+86400)).rowcount
+                    # _classify verified every receipt belongs to a selected
+                    # observation in this exact full-day partition.
+                    if names[t.day] in receipt_shards:
+                        db.execute(f"DELETE FROM {names[t.day]}.radio_client_basis_v1")
                     stamped=db.execute("UPDATE main.aggregate_manifest SET retired=1 WHERE day=? AND "
                         "revision=? AND completed_revision=? AND raw_count=? AND retired=?",(t.day,*t.manifest)).rowcount
                     if removed!=t.manifest[2] or stamped!=1:
@@ -420,9 +424,7 @@ def make_raw_candidate_intent(planner,receipt,days,*,state,backup,owner,quiescen
                 raise PlanRejected("raw before state changed")
             t=RawTarget(day,stamp[:2],row,"0"*64)
             with _read(path,deadline,allowed) as d:
-                _raw_schema(d)
-                count,digest=_hash_rows(d.execute(
-                    "SELECT radio_id,observed_at,payload FROM radio_raw ORDER BY radio_id,observed_at"),t,allowed)
+                count,digest=_hash_rows(_raw_rows(d),t,allowed)
             if count!=rows or _closed_file(path)!=stamp:
                 raise PlanRejected("raw before state changed")
             targets.append(RawTarget(day,stamp[:2],row,digest))
@@ -449,8 +451,7 @@ def _read_terminal_without_writing(root,intent,active):
             raise PlanRejected("raw recovery pending evidence")
         for path,t in zip(paths[1:],intent.targets,strict=True):
             db=stack.enter_context(_read(path,deadline,active))
-            _raw_schema(db)
-            n,digest=_hash_rows(db.execute("SELECT radio_id,observed_at,payload FROM radio_raw ORDER BY radio_id,observed_at"),t,active)
+            n,digest=_hash_rows(_raw_rows(db),t,active)
             row=core.execute("SELECT revision,completed_revision,raw_count,retired FROM aggregate_manifest WHERE day=?",
                              (t.day,)).fetchone()
             if (row,n,digest)==(t.manifest,t.manifest[2],t.rows_hash):

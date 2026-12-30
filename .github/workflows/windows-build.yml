@@ -321,17 +321,28 @@ jobs:
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.74' -Output standard-user-v074-upgrade.json
           if ($LASTEXITCODE -ne 0) { throw 'Previous official v1.0.74 upgrade qualification failed' }
           if (!(Test-Path -LiteralPath 'standard-user-v074-upgrade.json')) { throw 'Previous official v1.0.74 upgrade receipt missing' }
-      - name: Upgrade the current official v1.0.75 under a disposable standard user
+      - name: Upgrade the previous official v1.0.75 under a disposable standard user
         shell: pwsh
         run: |
           $version = [version]((Get-Content VERSION.txt -Raw).Trim())
-          if ($version -le [version]'1.0.75') { throw 'Candidate must be newer than current official v1.0.75' }
+          if ($version -le [version]'1.0.75') { throw 'Candidate must be newer than previous official v1.0.75' }
           $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.75.exe'
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.75/AWQM.exe' -OutFile $prior
           if ((Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ine 'a0036bab50a3d2e982cf6e2bf3aeed2234169763b188b763a6aae495cc422d75') { throw 'Published v1.0.75 digest mismatch' }
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.75' -Output standard-user-v075-upgrade.json
-          if ($LASTEXITCODE -ne 0) { throw 'Current official v1.0.75 upgrade qualification failed' }
-          if (!(Test-Path -LiteralPath 'standard-user-v075-upgrade.json')) { throw 'Current official v1.0.75 upgrade receipt missing' }
+          if ($LASTEXITCODE -ne 0) { throw 'Previous official v1.0.75 upgrade qualification failed' }
+          if (!(Test-Path -LiteralPath 'standard-user-v075-upgrade.json')) { throw 'Previous official v1.0.75 upgrade receipt missing' }
+      - name: Upgrade the current official v1.0.76 under a disposable standard user
+        shell: pwsh
+        run: |
+          $version = [version]((Get-Content VERSION.txt -Raw).Trim())
+          if ($version -le [version]'1.0.76') { throw 'Candidate must be newer than current official v1.0.76' }
+          $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.76.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.76/AWQM.exe' -OutFile $prior
+          if ((Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ine '59eeb76a24ec57d1fda4f75c8b1feee7adc7dda1efdbd72d8a1a1f27c1f7315e') { throw 'Published v1.0.76 digest mismatch' }
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.76' -Output standard-user-v076-upgrade.json
+          if ($LASTEXITCODE -ne 0) { throw 'Current official v1.0.76 upgrade qualification failed' }
+          if (!(Test-Path -LiteralPath 'standard-user-v076-upgrade.json')) { throw 'Current official v1.0.76 upgrade receipt missing' }
       - name: Verify v1.0.18 upgrade and persistent operations under a standard user's token
         shell: pwsh
         run: |
@@ -370,6 +381,7 @@ jobs:
             standard-user-v070-upgrade.json
             standard-user-v074-upgrade.json
             standard-user-v075-upgrade.json
+            standard-user-v076-upgrade.json
             standard-user-unresponsive-upgrade.json
             standard-user-unified.json
           if-no-files-found: warn

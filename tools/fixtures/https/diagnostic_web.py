@@ -1159,11 +1159,19 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     s=auth.session(self._token(),view_id=self._view_id())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
                     add_ap=self.path.endswith("/add-ap")
-                    d=self._form({"csrf","id","anchor"} if add_ap else {"csrf","id"})
+                    from awqm.operations_queries import AP_PIN_SCOPE_FIELDS, ap_pin_view
+                    required = {"csrf","id","anchor"} if add_ap else {"csrf","id"}
+                    d=self._form(required, AP_PIN_SCOPE_FIELDS if add_ap else ())
                     if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
                     if interests is None:raise InterestRejected("interests_unavailable",503)
                     if add_ap:
-                        res=interests.add_ap(s.username,d["id"],d["anchor"],view)
+                        selected = ap_pin_view(view, {
+                            "excluded_managers": excluded_managers,
+                            "display_groups": display_groups or {},
+                            "display_group_error": bool(display_group_error),
+                            "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                        }, d["anchor"], {k:v for k,v in d.items() if k not in required})
+                        res=interests.add_ap(s.username,d["id"],d["anchor"],selected)
                         audit.record(s.username,"interest_add",d["id"])
                     elif self.path.endswith("/add"):
                         res=interests.add(s.username,d["id"],view)

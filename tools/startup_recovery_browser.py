@@ -113,21 +113,19 @@ def verify_space_recheck(browser, output):
             return original(profile)
         with patch.object(diag,"open_writer",side_effect=drop):
             start.click()
-            expect(panel).to_contain_text("저장 공간 보호 중지",timeout=10000)
+            expect(panel).to_contain_text("시작 시 저장 공간 부족",timeout=10000)
         expect(panel).to_contain_text("여유 공간 5.0 GB")
         expect(panel).not_to_contain_text("40.0 GB")
         if output:page.screenshot(path=output/"space-blocked.png")
-        expect(panel).to_contain_text("10 GB를 초과하도록")
+        expect(panel).to_contain_text("5 GB를 초과하도록")
+        expect(panel).not_to_contain_text("10 GB를 초과하도록")
         assert "disk_protection" not in panel.inner_text()
         expect(start).to_be_disabled()
-        space.free=10*10**9
+        space.free=7*10**9
         recheck.click()
-        expect(panel).to_contain_text("수집 보호 중지 상태입니다")
-        expect(start).to_be_disabled()
-        space.free=10*10**9+1
-        recheck.click()
-        expect(panel).to_contain_text("10 GB 초과")
+        expect(panel).to_contain_text("여유 공간 7.0 GB")
         expect(panel).to_contain_text("수집을 다시 시작할 때 저장소 쓰기 상태를 확인합니다")
+        if output:page.screenshot(path=output/"space-cold-retry.png")
         panel.get_by_role("button",name="선택한 장비 다시 확인").click()
         retry=page.locator("#selected-recovery")
         expect(retry.locator("li")).to_have_count(1)
@@ -136,6 +134,43 @@ def verify_space_recheck(browser, output):
         retry.get_by_role("button",name="1대 수집 다시 시작").click()
         expect(panel).to_contain_text("첫 수집 완료 1/1대",timeout=10000)
         assert len(test.logins)==1
+        test._assert_preserved()
+    finally:
+        page.close()
+        test.doCleanups()
+
+
+def verify_stopped_writer(browser,output):
+    from awqm.storage import ObservationDiskProtection
+    test=StartupRecoveryTests();test.setUp()
+    page=browser.new_page(viewport={"width":1366,"height":920})
+    try:
+        diag=test.monitor.diagnostics
+        space=SimpleNamespace(total=10**12,free=40*10**9)
+        diag._usage=lambda _:space
+        diag.open_writer(test.profile)
+        space.free=4*10**9
+        with test.assertRaises(ObservationDiskProtection):
+            diag.check_ready()
+        diag.close_writer()
+        space.free=7*10**9
+        page.goto(f"http://127.0.0.1:{test.port}/#settings={test.token}")
+        panel=page.locator("#startup-recovery-panel")
+        recheck=panel.get_by_role("button",name="저장 상태 다시 확인")
+        start=page.locator("#start-selected")
+        expect(panel).to_contain_text("10 GB를 초과하도록")
+        expect(start).to_be_disabled()
+        if output:page.screenshot(path=output/"space-protected.png")
+        space.free=10*10**9
+        recheck.click()
+        expect(panel).to_contain_text("여유 공간 10.0 GB")
+        expect(panel).to_contain_text("수집 보호 중지 상태입니다")
+        expect(start).to_be_disabled()
+        space.free=10*10**9+1
+        recheck.click()
+        expect(panel).to_contain_text("10 GB 초과")
+        expect(start).to_be_enabled()
+        assert diag.disk_protection_latched() and not test.logins
         test._assert_preserved()
     finally:
         page.close()
@@ -229,13 +264,16 @@ def verify(browser,output=None):
     verify_startup_capability(browser)
     verify_space_warning(browser)
     verify_space_recheck(browser,output)
+    verify_stopped_writer(browser,output)
     verify_unknown_service(browser)
     verify_polling_cadence(browser)
     test=StartupRecoveryTests();test.setUp()
     def capture(page,name):
         if output:page.screenshot(path=output/(name+'.png'))
     try:
-        page=browser.new_page(viewport={'width':1366,'height':820});errors=[]
+        space=SimpleNamespace(total=10**12,free=40*10**9)
+        test.monitor.diagnostics._usage=lambda _:space
+        page=browser.new_page(viewport={'width':1366,'height':920});errors=[]
         page.on('pageerror',lambda error:errors.append(type(error).__name__))
         page.goto(f'http://127.0.0.1:{test.port}/#settings={test.token}')
         panel=page.locator('#startup-recovery-panel');start=page.locator('#header-collection-action')
@@ -257,8 +295,31 @@ def verify(browser,output=None):
         retry=page.locator('#selected-recovery')
         expect(retry.locator('li')).to_have_count(1)
         expect(retry.locator('li')).to_contain_text(test.profile.host)
+        # A capacity change while a retry dialog is open invalidates its preview.
+        confirm=retry.get_by_role('button',name='1대 수집 다시 시작')
+        expect(confirm).to_be_enabled()
+        receipt=test._status()
+        space.free=4*10**9
+        expect(panel).to_contain_text('여유 공간 4.0 GB',timeout=12000)
+        expect(confirm).to_be_disabled()
+        expect(retry).to_contain_text('저장소 상태가 바뀌어')
+        retry.get_by_role('button',name='취소').click()
+        expect(panel.get_by_role('button',name='선택한 장비 다시 확인')).to_have_count(0)
+        expect(panel.get_by_role('button',name='다시 시작할 대상 확인')).to_have_count(0)
+        assert 'storage_locked' not in panel.inner_text()
+        capture(page,'space-after-lock')
+        space.free=40*10**9
+        expect(panel).to_contain_text('여유 공간 40.0 GB',timeout=12000)
+        expect(panel).to_contain_text('마지막 시작 시 진단 DB 잠금')
+        current=test._status()
+        for key in ('id','reason','retry','targets','events'):
+            assert current[key]==receipt[key], key
+        capture(page,'space-after-lock-restored')
+        panel.get_by_role('button',name='선택한 장비 다시 확인').click()
+        expect(retry.locator('li')).to_have_count(1)
+        expect(retry.locator('li')).to_contain_text(test.profile.host)
         assert not test.logins
-        retry.get_by_role('button',name='1대 수집 다시 시작').click()
+        confirm.click()
         expect(panel).to_contain_text('첫 수집 완료 1/1대',timeout=10000)
         assert len(test.logins)==1;test._assert_preserved();capture(page,'actual-lock-result')
         page.set_viewport_size({'width':390,'height':750})
