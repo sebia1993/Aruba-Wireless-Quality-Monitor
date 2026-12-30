@@ -56,7 +56,11 @@ class CollectionDiskStop:
     def __init__(self, state, collection):
         from hashlib import sha256
         # Keep the marker on the app's state volume even when the data drive fills.
-        key = sha256(os.fsencode(os.path.normcase(os.path.abspath(collection)))).hexdigest()
+        # Match fixed_local() even if Windows supplied a short (8.3) path
+        # to the same approved location. Only the key uses this spelling.
+        from pathlib import Path
+        canonical = os.path.normcase(Path(collection).resolve())
+        key = sha256(os.fsencode(canonical)).hexdigest()
         self.state = state
         self.name = "collection-stop-v1-" + key
 

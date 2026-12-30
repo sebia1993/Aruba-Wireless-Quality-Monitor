@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -230,7 +231,14 @@ for free in (7_000_000_000, 10_000_000_000):
     def test_other_data_location_does_not_inherit_the_hold(self):
         from awqm.storage_threshold import CollectionDiskStop
         self.stop_low()
-        self.assertTrue(CollectionDiskStop(self.root.parent, self.root).held())
+        marker = CollectionDiskStop(self.root.parent, self.root)
+        self.assertTrue(marker.held())
+        self.assertEqual(marker.name, CollectionDiskStop(self.root.parent, self.root.resolve()).name)
+        if sys.platform == "win32":
+            import win32api
+            # The short spelling can be unchanged on volumes with aliases disabled.
+            short = Path(win32api.GetShortPathName(str(self.root.resolve())))
+            self.assertTrue(CollectionDiskStop(short.parent, short).held())
         other = CollectionDiskStop(self.root.parent, self.root.parent / "other")
         self.assertFalse(other.held())
 
