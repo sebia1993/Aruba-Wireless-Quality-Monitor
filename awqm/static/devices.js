@@ -158,6 +158,8 @@ function renderStorageWarning(overviewStorage) {
 async function api(data, client=false, signal) {
   window.AwqmUnified.assertDesktopRunning();
   if(!token) throw Object.assign(Error("Windows AWQM에서 웹 화면을 다시 여세요."), {sessionClosed:true});
+  if((collectionStarts.has(data.action)||["stop_all","header_stop_one","pause_wlc","resume_wlc"].includes(data.action))&&
+     collectionScope()?.primary==="unresolved")throw Error("저장된 조회 범위를 확인한 뒤 다시 시도하세요.");
   if(view==="overview"&&["test_one","retry_collection","collection_focus","pause_wlc","resume_wlc","header_stop_one"].includes(data.action)){
     const scope=collectionScope();
     if(scope&&!collectionSlots().some(slot=>slot.id===data.id))throw Error("선택 범위의 장비를 다시 확인하세요.");
@@ -612,6 +614,9 @@ function renderSettingsDraft() {
   const collection = (view === "operations" || (view === "settings" && currentTab === "quality")) && alertsEdited;
   $("settings-draft-actions").hidden = !snapshot || wizardVisible() || !(config || collection);
   $("settings-draft-revert").disabled = busy;
+  // A draft needs the saved value to compare against. Keep the initial
+  // checkbox locked until the first successful read, including retries.
+  $("alerts-enabled").disabled = busy || !snapshot;
   $("save-alerts").disabled = $("cancel-alerts").disabled = busy || !snapshot || !alertsEdited;
   $("settings-draft-save").disabled = busy || !snapshot || (config && snapshot.handoff_pending);
 }
@@ -735,7 +740,12 @@ function renderDeviceControl(slot,blocked){
   const panel=$("overview-device-control");
   panel.hidden=!slot;
   $("settings-device-overview").disabled=busy||!slot;
-  if(!slot)return;
+  if(!slot){
+    $("start-selected").disabled=true;
+    $("overview-start-options").replaceChildren();
+    lastControlKey="";
+    return;
+  }
   const draining=["draining","close_unconfirmed"].includes(snapshot.local_ownership);
   const recheck=Boolean(slot.registration_review&&needsRegistrationAttention(slot)&&!slot.running&&!slot.collection_paused);
   $("recheck-device").hidden=!recheck;
@@ -1116,7 +1126,7 @@ $("recheck-device").onclick=()=>{
 };
 
 function renderControls() {
-  if(view==="overview"&&snapshot&&collectionScope()){
+  if(view==="overview"&&snapshot&&(collectionScope()||!active())){
     const visible=collectionSlots();
     if(!visible.some(row=>row.id===selected))selected=visible[0]?.id||null;
     syncDeviceMenus();
@@ -2038,6 +2048,7 @@ async function refresh() {
     }
     window.awqmSyncRegisteredWlcs?.(data.slots || []);
     if (initial) {
+      $("alerts-save-state").textContent = "";
       const first = data.slots.find(s => s.profile);
       if (!unifiedShell) show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
     }
@@ -2080,7 +2091,7 @@ async function act(data, message, after) {
   auditIncomplete=false;
   ++sequence;
   clearTimeout(pollTimer);
-  const controls = ["alerts-enabled","save-alerts","cancel-alerts","slot","observed-slot"];
+  const controls = ["slot","observed-slot"];
   for(const id of controls) $(id).disabled = true;
   renderControls();
   try {
@@ -2809,11 +2820,15 @@ async function saveWindowsAlerts(enabled) {
   const outcome = $("alerts-save-state");
   outcome.textContent = "알림 설정 저장 중입니다.";
   try {
-    await api({action:"alerts",enabled});
+    const result = await api({action:"alerts",enabled});
+    if (!result?.ok) throw Error("알림 설정 저장 결과를 확인할 수 없습니다.");
   } catch(error) {
     outcome.textContent = "저장 확인 불가 · 현재 적용 상태를 확인하고 다시 시도하거나 변경을 취소하세요.";
     throw error;
   }
+  // A failed status read after a committed save must not restore the old preference.
+  if (!snapshot || desktopStopping) return;
+  snapshot.alerts_enabled = enabled;
   alertsEdited = false;
   outcome.textContent = "이 PC의 AWQM 알림 설정을 저장했습니다.";
 }

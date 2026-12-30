@@ -8,7 +8,7 @@
 
 **AWQM**은 Aruba 무선 컨트롤러(WLC)에서 AP 상태, 접속 단말 수, 무선 채널 품질을 주기적으로 수집하는 Windows 프로그램입니다. 사용자가 신고한 시각의 기록을 다시 열어 **AP 연결이 끊겼는지, 접속 단말이 급감했는지, 수집 자체가 멈췄는지** 구별할 수 있습니다.
 
-**[v1.0.75 변경 안내](docs/releases/v1.0.75.md)** · [Windows 최신 정식 릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest)
+**[v1.0.76 변경 안내](docs/releases/v1.0.76.md)** · [Windows 최신 정식 릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest)
 
 | 지금 하려는 일 | 시작할 곳 |
 | --- | --- |

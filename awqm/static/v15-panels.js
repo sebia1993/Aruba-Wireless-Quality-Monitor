@@ -1021,7 +1021,7 @@ window.AwqmV15Panels = (() => {
           "5 GB 이하로 수집을 시작할 수 없습니다. 5 GB를 초과하도록 공간을 확보한 뒤 저장 상태를 다시 확인하세요.");
       else if(["warning","limited"].includes(p.disk))diskWarning="여유 공간 "+remaining+" · 20 GB 이하 주의 · 5 GB 이하에서 수집을 중지합니다.";
     }
-    const key=JSON.stringify([r.id,phase,r.reason,r.retry,r.targets,r.events,p,startupOpts?.headerControl?.state,otherRequest]);
+    const key=JSON.stringify([r.id,phase,r.reason,r.retry,r.targets,r.events,{...p,free_bytes:remaining},startupOpts?.headerControl?.state,otherRequest]);
     const elapsed=startupHost.querySelector('[data-startup-elapsed]');if(elapsed)elapsed.textContent=`경과 ${r.elapsed||0}초`;
     if(key===startupPaintKey)return;
     startupPaintKey=key;
@@ -1039,7 +1039,7 @@ window.AwqmV15Panels = (() => {
         children.push(el("p",(diskWarning?"":"여유 공간 "+remaining+" · ")+writeCheck));
       }
       if(!["available","active"].includes(p.local))children.push(el("p","로컬 수집 확인 필요"));
-      if(phase!=="preflight"&&(storageFailure||storageHold||diskWarning)){
+      if(phase!=="preflight"){
         const recheck=btn("저장 상태 다시 확인",async()=>{
           recheck.disabled=true;
           const epoch=++startupEpoch;

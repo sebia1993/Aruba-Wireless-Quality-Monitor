@@ -313,6 +313,13 @@ def verify_demo_telemetry(root, browser, output):
                 expect(choice.locator(".cluster-stat-normal")).to_contain_text(f"{counts[0]-counts[-1]-4}대")
                 expect(choice.locator(".cluster-stat-unknown")).to_contain_text("4대")
                 expect(choice.locator(".cluster-stat-collection")).to_contain_text("4/4대")
+                # Both exception counts share the same absolute scale, not a percentage of APs.
+                for key, expected in (("review",counts[-1]),("unknown",4)):
+                    bar = choice.locator(f".cluster-stat-{key} progress")
+                    expect(bar).to_have_attribute("max","4")
+                    expect(bar).to_have_attribute("value",str(expected))
+                    expect(bar).to_have_attribute("aria-hidden","true")
+                expect(choice.locator(".cluster-reasons")).to_contain_text(f"{counts[-1]}대")
                 with page.expect_response(lambda res: overview(res) and
                         f"rf_group={group_id}" in res.request.post_data_json["source"]) as observed:
                     choice.press("Enter")
@@ -328,6 +335,11 @@ def verify_demo_telemetry(root, browser, output):
                                       (f"{counts[0]:,}",f"{counts[1]:,}",f"{counts[2]:,}",f"{counts[3]}대"),strict=True):
                     expect(page.locator(f'[data-focus-key="{key}"] strong')).to_have_text(value)
                 if counts[0] == 640:
+                    page.wait_for_function("""() => {
+                        const ref=new URLSearchParams(new URLSearchParams(location.hash.slice(1)).get("bm")).get("primary");
+                        return ref && ref !== "0".repeat(32);
+                    }""")
+                    saved_cluster = page.url
                     if output:
                         page.screenshot(path=str(output/"selected-cluster.png"))
                     page.locator('[data-focus-key="overview-quality"]').press("Enter")
@@ -363,8 +375,86 @@ def verify_demo_telemetry(root, browser, output):
                     single["operator_integrated_summary"]["clients"]) == (156,312,1122), single["kpis"]
             for key,value in (("kpi-ap","156"),("kpi-radios","312"),("kpi-client","1,122"),("overview-quality","1대")):
                 expect(page.locator(f'[data-focus-key="{key}"] strong')).to_have_text(value)
+            verify_collection_bookmark(page, saved_cluster, devices, groups, output)
             assert not devices.monitor.requests
             page.close()
+
+
+def verify_collection_bookmark(page, saved, devices, groups, output):
+    """A pending or lost cluster reference must never offer the whole roster."""
+    page.goto("about:blank")
+    devices.monitor.states.clear()
+    pending = []
+    def hold_catalog(route):
+        if "scope_only=1" in route.request.post_data_json.get("source", ""):
+            pending.append(route)
+        else:
+            route.continue_()
+
+    header = page.locator("#header-collection-action")
+    targets = page.locator("#overview-start-options input")
+    warning = page.locator("#bookmark-scope-check")
+    def blocked(name):
+        expect(page.locator("#global-cluster-scope")).to_have_value("")
+        expect(page.locator("#operator-collection-status")).to_have_text(
+            "조회 범위 확인 중" if name=="pending" else "조회 범위 확인 필요")
+        expect(header).to_be_disabled()
+        expect(header).to_have_text("소속 확인 필요")
+        expect(page.locator("#overview-device-control")).to_be_hidden()
+        expect(page.locator("#start-selected")).to_be_disabled()
+        expect(targets).to_have_count(0)
+        expect(page.locator("#header-stop-all-confirm")).to_have_count(0)
+        if output:
+            page.screenshot(path=str(output/f"bookmark-{name}.png"))
+
+    page.route("**/api/desktop/analysis", hold_catalog)
+    page.goto(saved)
+    expect(warning).to_contain_text("조회 범위와 접근 권한을 확인하고 있습니다")
+    blocked("pending")
+    assert pending
+    for route in pending:
+        route.continue_()
+    page.unroute("**/api/desktop/analysis", hold_catalog)
+    expect(warning).to_have_count(0)
+    expect(targets).to_have_count(4)
+    expect(page.locator("#start-selected")).to_be_enabled()
+    assert set(targets.evaluate_all("items=>items.map(e=>e.value)")) == {d.id for d in groups[0]}
+    if output:
+        page.screenshot(path=str(output/"bookmark-restored.png"))
+
+    lost = page.evaluate("""() => {
+        const target=new URL(location.href), params=new URLSearchParams(target.hash.slice(1));
+        const ref=new URLSearchParams(params.get("bm"));
+        ref.set("primary","f".repeat(32));
+        params.set("bm",ref.toString());
+        target.hash=params.toString();
+        return target.href;
+    }""")
+    page.goto("about:blank")
+    page.goto(lost)
+    expect(warning).to_contain_text("저장된 조회 범위를 복원할 수 없습니다")
+    blocked("failed")
+    warning.get_by_role("button").click()
+    expect(warning).to_have_count(0)
+    expect(targets).to_have_count(10)
+    expect(header).to_be_enabled()
+
+    # Simulate existing collector state without starting a device session.
+    for group in groups:
+        for d in group:
+            devices.monitor.states[d.id] = dict(profile=d, running=True, observed_at=int(time()), connection="SSH 인증 성공")
+            devices.monitored.add(d.id)
+    page.goto("about:blank")
+    page.goto(lost)
+    expect(warning).to_contain_text("저장된 조회 범위를 복원할 수 없습니다")
+    blocked("running")
+    scope = page.locator("#global-cluster-scope")
+    scope.select_option(scope.locator('option[value^="rf:"]').first.get_attribute("value"))
+    expect(warning).to_have_count(0)
+    expect(header).to_be_enabled()
+    header.click()
+    expect(page.locator("#header-stop-confirm-popover li[data-controller]")).to_have_count(4)
+    expect(page.locator("#header-stop-all-confirm")).to_have_count(0)
 
 
 def verify_transitions(page, area, lc, devices, mms, wlcs):

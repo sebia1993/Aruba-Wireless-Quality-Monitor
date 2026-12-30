@@ -40,7 +40,7 @@ def exercise_cards(root, browser):
         for k, (band, channel) in enumerate((("5GHz", 44), ("2.4GHz", 6))):
             rows.append(Radio(f"{ap}:{k}", ap, "AP-"+str(201+i), slots[i//4], band, channel,
                               now, 88 if i == 0 and k == 0 else 21+i,
-                              39 if i == 0 and k == 1 else 2, -94, 7, source="aos8-cli-unvalidated"))
+                              39 if i == 0 and k == 1 else 2, -94, 0 if k else 7, source="aos8-cli-unvalidated"))
     at = now//60*60-3600
     for offset in (-300, 0, 300):
         store.save_batch([Radio(row.radio_id,row.ap_id,row.ap_name,row.controller,row.band,
@@ -93,12 +93,16 @@ def exercise_cards(root, browser):
                 grid = row.locator(".ap-reading-grid")
                 expect(grid).to_be_hidden()
                 capture(page,"ap-review")
-                expand = row.get_by_role("button",name="보기", exact=True)
+                expect(reasons.locator("progress[value='88'][max='100']")).to_have_count(1)
+                expect(reasons.locator("progress[value='39'][max='100']")).to_have_count(1)
+                expand = row.get_by_role("button",name="대역별 수치", exact=True)
                 expect(expand).to_be_in_viewport(ratio=1)
                 button_box, first_box = expand.bounding_box(), first.bounding_box()
                 assert abs(button_box["y"] - first_box["y"]) < 12, "Keep the expansion control at the top of the row"
                 expand.click()
                 expect(grid).to_be_visible()
+                assert sorted(grid.locator("progress").evaluate_all("nodes=>nodes.map(n=>n.value)")) == [2,21,39,88]
+                expect(grid.locator("progress[data-tone]")).to_have_count(0)
                 values = grid.locator("span").all_text_contents()
                 assert sorted(tuple(values[i:i+3]) for i in range(0,len(values),3)) == [
                     ("2.4GHz · ch6","21%","39%"), ("5GHz · ch44","88%","2%")],values
@@ -110,6 +114,7 @@ def exercise_cards(root, browser):
                 first.click()
                 expect(page.locator("#detail")).to_contain_text("AP-201")
                 expect(page.locator(".ap-summary-radio")).to_be_visible()
+                expect(page.locator(".ap-summary-radio .rf-sample-time")).to_have_count(2)
                 page.get_by_role("button", name="발생 시각 전후 조회",exact=True).click()
                 page.locator("#ap-manual-report-at").fill(
                     datetime.fromtimestamp(at,timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"))
@@ -123,14 +128,33 @@ def exercise_cards(root, browser):
                     expect(items.nth(3).locator("td").nth(1)).to_have_text(channel)
                     expect(items.nth(3).locator("td").nth(2)).to_have_text(utilization)
                     expect(items.nth(3).locator("td").nth(3)).to_have_text(interference)
+                    expect(items.nth(3).locator("td").nth(5)).to_have_text("7대" if band=="5GHz" else "0대")
                     if band == "5GHz":
                         expect(items.nth(1)).to_contain_text("해당 시각 측정 기록 없음")
+                        expect(items.nth(1).locator("progress")).to_have_count(0)
                         expect(items.nth(0).locator("td").nth(1)).to_have_text("36")
                     else:
                         expect(items.nth(1).locator("td").nth(2)).to_have_text("0%")
-                for wrap in comparisons.locator(".table-wrap").all():
-                    assert wrap.evaluate("n => n.scrollWidth<=n.clientWidth+1")
-                capture(page,"ap-comparison")
+                        expect(items.nth(1).locator('progress[value="0"]')).to_have_count(2)
+                    expect(items.nth(3)).to_contain_text("비교용")
+                    bars = items.nth(3).locator("progress")
+                    expect(bars).to_have_count(2)
+                    assert bars.evaluate_all("""bars => bars.every(b => b.max===100 &&
+                        b.getAttribute("aria-hidden")==="true" && !b.dataset.tone &&
+                        b.parentElement.textContent===b.value+"%")""")
+                handle = page.locator("#operator-drawer-resize")
+                for key, width in ((None,420), ("Home",340), ("End",680)):
+                    if key:
+                        handle.press(key)
+                    expect(handle).to_have_attribute("aria-valuenow",str(width))
+                    sizes = comparisons.locator(".table-wrap").evaluate_all("""wraps => wraps.map(n=>[
+                        n.clientWidth,n.scrollWidth,[...n.querySelectorAll("tbody td")].filter(c=>
+                            c.scrollWidth>c.clientWidth+1 || c.scrollHeight>c.clientHeight+1).length
+                    ])""")
+                    assert len(sizes)==2 and all(0<w and scroll<=w+1 and not clipped
+                                                for w,scroll,clipped in sizes), (width,sizes)
+                    if width == 420:
+                        capture(page,"ap-comparison")
                 page.keyboard.press("Escape")
                 expect(first).to_be_focused()
                 page.locator("[data-ap-review-mode=all]").click()

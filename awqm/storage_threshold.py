@@ -1,4 +1,4 @@
-"""Read-only migration of the former collection percentage preference."""
+"""Collection protection holds and migration of the former percentage preference."""
 import os
 import re
 import stat
@@ -48,3 +48,48 @@ def mark_collection_notice_shown(root, revision, *, authorized):
     if type(revision) is not str or collection_notice(root) != revision or authorized() is not True:
         raise ValueError("storage notice changed")
     atomic_write_bytes(safe_path(root, _DISPLAYED), b"shown\n")
+
+
+class CollectionDiskStop:
+    """Path-bound stop bit, separate from the DB, backup manifest and rejoin permissions."""
+
+    def __init__(self, state, collection):
+        from hashlib import sha256
+        # Keep the marker on the app's state volume even when the data drive fills.
+        # Match fixed_local() even if Windows supplied a short (8.3) path
+        # to the same approved location. Only the key uses this spelling.
+        from pathlib import Path
+        canonical = os.path.normcase(Path(collection).resolve())
+        key = sha256(os.fsencode(canonical)).hexdigest()
+        self.state = state
+        self.name = "collection-stop-v1-" + key
+
+    def _existing(self):
+        path = safe_path(self.state, self.name)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        _identity(info)
+        if info.st_size:
+            raise ValueError("invalid collection protection marker")
+        return path
+
+    def held(self):
+        return self._existing() is not None
+
+    def mark(self):
+        # Called only by the active writer. Creation itself records the stop,
+        # so interruption cannot leave a partial document or replace another file.
+        if not self.held():
+            path = safe_path(self.state, self.name)
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+    def clear(self):
+        path = self._existing()
+        if path is not None:
+            path.unlink()

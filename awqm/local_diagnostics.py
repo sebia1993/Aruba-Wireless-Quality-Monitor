@@ -47,6 +47,7 @@ from .storage import (
     DatabaseCheckTimeout, DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection,
     PendingRecoveryError, Store, collection_disk_level, disk_level_with_recovery, require_supported_schema,
 )
+from .storage_threshold import CollectionDiskStop
 from .worker import DIAGNOSTIC_COMMANDS, CLUSTER_PERIOD_POLLS
 
 RADIO = "show ap radio-summary"
@@ -455,6 +456,7 @@ class LocalDiagnostics:
         self._error = None
         self._storage_failure = None
         self._level = "unknown"
+        self._disk_stop = CollectionDiskStop(self.state_root, self.root)
         self._resume_state = None
         self._disk_resume_hold = None
         self._disk_resume_proven = None
@@ -477,6 +479,8 @@ class LocalDiagnostics:
         self.focus_enabled = lambda slot: False
         try:
             self._restore_view()
+            if self._disk_stop.held():
+                self._fail("disk_protection")
         except (ValueError, OSError, sqlite3.Error) as exc:
             self._fail(getattr(exc, "code", type(exc).__name__), failure=_classify_open_writer_error(exc))
 
@@ -613,9 +617,20 @@ class LocalDiagnostics:
         from .backup_schedule import backup_schedule_event
         return backup_schedule_event(self._last_status.get("scheduled_backup_event") or self._persisted_backup_event)
 
+    def disk_protection_latched(self):
+        """A readiness check cannot release the hold or authorize a reconnect."""
+        return self._level == "critical" or self._disk_stop.held()
+
     def _fail(self, reason, *, failure=None):
         if reason == "disk_protection":
             self._level = "critical"
+            if self._runtime is not None:
+                try:
+                    self._disk_stop.mark()
+                except (OSError, ValueError, RuntimeError) as exc:
+                    # A genuinely full or unavailable state volume must never
+                    # prevent the in-memory stop and normal writer teardown.
+                    record_suppressed_exception("local_diagnostics.persist_stop", exc)
         if failure is not None or reason != self._error:
             self._storage_failure = failure
         self._error = reason
@@ -676,6 +691,7 @@ class LocalDiagnostics:
                 readiness=StorageResumeReadiness(measured.free,measured.total,True,True,0)
                 if self._stop.is_set() or not readiness.ready():
                     return None
+                self._disk_stop.clear()
             except (OSError,RuntimeError,ValueError,sqlite3.Error) as exc:
                 record_suppressed_exception("local_diagnostics.resume_admission",exc)
                 return None
@@ -703,7 +719,9 @@ class LocalDiagnostics:
 
     def _check_disk(self):
         usage = self._measure_disk()
-        self._level = disk_level_with_recovery(self._level,usage.free,usage.total)
+        # A different Desktop process may have held the lease since the last preview.
+        previous = "critical" if self._runtime is None and self._disk_stop.held() else self._level
+        self._level = disk_level_with_recovery(previous,usage.free,usage.total)
         if self._level == "critical":
             self._disk_resume_proven=None
             hold=self._disk_resume_hold
@@ -726,6 +744,7 @@ class LocalDiagnostics:
                     self._level = disk_level_with_recovery("critical", measured.free, measured.total)
                     if self._level == "critical":
                         raise RuntimeError("collection space changed during recovery")
+                    self._disk_stop.clear()
                 except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                     self._level = "critical"  # Keep hysteresis latched until storage is ready.
                     record_suppressed_exception("local_diagnostics.disk_resume", exc)
@@ -741,7 +760,9 @@ class LocalDiagnostics:
         if self._stop is None or self._stop.is_set():
             raise RuntimeError("collector owner stopping")
         self._validate_data_paths()
-        store = self._runtime.engine.store
+        self._verify_recovered_store(self._runtime.engine.store, replay=True)
+
+    def _verify_recovered_store(self, store, *, replay):
         core = safe_path(self.root, "core.db")
         if not core.is_file():
             raise RuntimeError("owned core database unavailable")
@@ -752,7 +773,8 @@ class LocalDiagnostics:
             require_supported_schema(db)
             db.execute("BEGIN IMMEDIATE")
             db.rollback()
-        store.recover(deadline=deadline)
+        if replay:
+            store.recover(deadline=deadline)
         if store.pending_count(deadline=deadline):
             raise RuntimeError("durable observations still pending")
 
@@ -891,6 +913,16 @@ class LocalDiagnostics:
                         runtime.engine.store.restart_gap = None
                     from .desktop_ap_policy import load_policy
                     policy = None if self.core_only else load_policy(cfg)
+                    if starting and self._disk_stop.held():
+                        # build_diagnostic_runtime has already replayed the pending
+                        # queue with the RF hook. Recheck the writer before admission.
+                        self._verify_recovered_store(runtime.engine.store, replay=False)
+                        space = self._measure_disk()
+                        self._level = disk_level_with_recovery("critical", space.free, space.total)
+                        if self._level == "critical":
+                            self._fail("disk_protection")
+                            raise ObservationDiskProtection("저장소 복구 중 여유 공간 부족")
+                        self._disk_stop.clear()
                     if policy is not None:
                         from .desktop_ap_focus import DesktopAPFocus
                         self.focus_host = DesktopAPFocus(

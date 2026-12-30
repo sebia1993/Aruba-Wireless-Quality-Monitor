@@ -41,7 +41,8 @@ def exercise(root, browser):
                               + [replace(reading(52, "WLC-2", 86), observed_at=at-2100),
                                  reading(52, "WLC-2", 0),
                                  replace(moved, observed_at=at-300),
-                                 replace(reading(51, "WLC-1", 32), observed_at=at+300, interference=37),
+                                 replace(reading(51, "WLC-1", 32), observed_at=at+300, interference=37,
+                                         band="2.4GHz", channel=11),
                                  replace(reading(51, "WLC-1", 42), radio_id=moved.ap_id+":1", band="2.4GHz", channel=6)])
         view.publish({"registered_controllers": ["WLC-1", "WLC-2", "WLC-3"]},
                      [("site:02:00:00:00:00:01:0", now-5), (moved.radio_id, now-5)])
@@ -155,16 +156,37 @@ def exercise(root, browser):
             expect(readings.nth(0)).to_contain_text("사용률 88%")
             expect(readings.nth(0)).to_contain_text(datetime.fromtimestamp(at-300, kst).strftime("%H:%M:%S"))
             expect(readings.nth(0)).to_contain_text("위험")
+            expect(readings.nth(0)).to_contain_text("5GHz · CH 44")
+            # 88% was dangerous then, even though the later policy starts at 90%.
+            expect(readings.nth(0).locator('progress[value="88"]')).to_have_attribute("data-tone", "bad")
             expect(readings.nth(1)).to_contain_text("간섭률 37%")
+            expect(readings.nth(1)).to_contain_text("2.4GHz · CH 11")
             expect(readings.nth(1)).to_contain_text(datetime.fromtimestamp(at+300, kst).strftime("%H:%M:%S"))
             comparison.get_by_role("button", name="TEST-AP-0051", exact=True).click()
             band = detail.locator(".report-radio-comparison").filter(has_text="5GHz")
+            headers = detail.locator(".report-radio-comparison h5").all_text_contents()
+            assert len(headers)==2 and all(any(title.endswith(" · Radio "+n) for title in headers)
+                                           for n in ("1","2")), headers
+            expect(band.locator("h5")).to_contain_text("2.4GHz / 5GHz")
             expect(band.get_by_role("row").filter(has_text="발생 전")).to_contain_text("WLC-2")
+            expect(band.get_by_role("row").filter(has_text="발생 전")).to_contain_text("5GHz")
             expect(band.get_by_role("row").filter(has_text="발생 시각")).to_contain_text("미측정")
             expect(band.get_by_role("row").filter(has_text="발생 후")).to_contain_text("WLC-1")
+            expect(band.get_by_role("row").filter(has_text="발생 후")).to_contain_text("2.4GHz")
             expect(band.get_by_role("row").filter(has_text="최근 측정")).to_contain_text("58%")
+            expect(band.get_by_role("row").filter(has_text="최근 측정").locator("td").last).to_have_text("7대")
             progress.evaluate("node=>window.scrollBy(0,node.getBoundingClientRect().top-74)")
             screen(page, "time-results")
+            for width in (320, 390, 820, 821, 1366):
+                page.set_viewport_size({"width": width, "height": 768})
+                expect(band.get_by_role("row").filter(has_text="발생 전")).to_contain_text("88%")
+                assert comparison.locator(".history-table").evaluate_all(
+                    "wraps => wraps.length>1 && wraps.every(n => n.scrollWidth<=n.clientWidth+1)"
+                ), f"History comparison overflow at {width}px"
+                if width<=820:
+                    assert comparison.locator(".history-table tbody td").evaluate_all(
+                        "cells=>cells.every(c=>c.scrollHeight<=c.clientHeight+1)"
+                    ), f"History cells overlap at {width}px"
             all_aps.click()
             result.get_by_role("button", name="다음 결과").click()
             expect(result).to_contain_text("51–52 / 52대")

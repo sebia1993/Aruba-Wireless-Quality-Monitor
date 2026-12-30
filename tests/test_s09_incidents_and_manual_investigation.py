@@ -1,4 +1,5 @@
 """S09 (RE-008) unit & integration tests: consolidated incidents menu + manual investigation."""
+import csv
 import json
 import re
 import sqlite3
@@ -238,6 +239,49 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.assertEqual(inactive["status"], "delayed")
         self.assertNotIn("utilization", inactive)
         self.assertEqual(inactive["at"], self.now - 300)
+
+    def test_report_keeps_sample_band_and_scoped_radio_count_across_band_changes(self):
+        ap = "site:" + self.mac1
+        at = self.now - 600
+        slot = self.samples_r1[0]
+        old = replace(slot, band="2.4GHz", channel=6, observed_at=at, utilization=88, clients=7)
+        current = replace(slot, observed_at=self.now, channel=44, clients=0)
+        other = replace(current, radio_id=ap+":2", channel=48, clients=11)
+        missing = replace(current, radio_id=ap+":3", channel=52, clients=None)
+        fallback = replace(current, radio_id=ap+":4", channel=56, clients=3, client_count_basis="active_fallback")
+        fresh = [current, other, missing, fallback]
+        self.store.save_batch([old, *fresh])
+        self.view.publish({"registered_controllers":["WLC-1"]}, [(r.radio_id,self.now) for r in fresh])
+        args = dict(target_kind="ap", target_id=self.view.token("obs-ap\0"+ap), controller="WLC-1",
+                    source="desktop", start=at-900, end=at+450, report_at=at)
+        report = run_manual_investigation(self.view, **args)
+        rows = {r["channel"]: r for r in report["findings"]}
+        self.assertEqual([(p["band"],p["channel"]) for p in rows[44]["report_samples"]],
+                         [("5GHz",36), ("2.4GHz",6), ("5GHz",36)])
+        self.assertEqual(rows[44]["period_bands"], ["2.4GHz","5GHz"])
+        self.assertEqual(rows[44]["recent"]["band"], "5GHz")
+        self.assertEqual(rows[44]["recent"]["clients"], 0)
+        self.assertEqual(rows[48]["recent"]["clients"], 11)
+        for channel in (52,56):
+            self.assertNotIn("clients", rows[channel]["recent"])
+        data = manual_investigation_csv(report).decode("utf-8-sig")
+        exported = list(csv.reader(data.splitlines()))
+        summary = next(row for row in exported if row[2:3] == ["2.4GHz / 5GHz"])
+        self.assertEqual(summary[3], "36")
+        event = next(row for row in exported if row[3:4] == ["발생 시각"])
+        self.assertEqual((event[2], event[5:8]), ("2.4GHz", ["6","7","88"]))
+        html = manual_investigation_html(report).decode()
+        self.assertIn("<td>2.4GHz / 5GHz</td><td>36</td>", html)
+        self.assertIn("<td>2.4GHz</td><td>발생 시각</td>", html)
+        self.assertNotIn("<td>5GHz</td><td>발생 시각</td>", html)
+        service = run_manual_investigation(self.view, **dict(args,source="service"))
+        for item in service["findings"]:
+            self.assertNotIn("recent", item)
+            for sample in item["report_samples"]:
+                self.assertNotIn("clients", sample)
+        self.now += 300
+        for item in run_manual_investigation(self.view, **args)["findings"]:
+            self.assertNotIn("clients", item["recent"])
 
     def test_controller_scope_precedes_raw_history_limit(self):
         radio_id = self.samples_r1[-1].radio_id

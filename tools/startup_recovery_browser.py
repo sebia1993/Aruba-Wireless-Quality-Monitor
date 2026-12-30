@@ -95,11 +95,28 @@ def verify_space_recheck(browser, output):
         recheck.click()
         expect(panel).to_contain_text("정기 수집 준비 완료")
         expect(start).to_be_enabled()
-        # Capacity can fall between preview and an actual start. No login
-        # occurs, and a fresh measurement does not orphan the selection.
-        space.free=5*10**9
-        start.click()
-        expect(panel).to_contain_text("저장 공간 보호 중지")
+        # A tab left open must pick up a change without a manual recheck.
+        space.free=4*10**9
+        expect(panel).to_contain_text("여유 공간 4.0 GB",timeout=12000)
+        expect(start).to_be_disabled()
+        if output:page.screenshot(path=output/"space-updated.png")
+        space.free=40*10**9
+        recheck.click()
+        expect(panel).to_contain_text("여유 공간 40.0 GB")
+        expect(start).to_be_enabled()
+        # Make the drop deterministic even with periodic measurements.
+        # No login occurs and refresh must preserve the retry selection.
+        diag=test.monitor.diagnostics
+        original=diag.open_writer
+        def drop(profile):
+            space.free=5*10**9
+            return original(profile)
+        with patch.object(diag,"open_writer",side_effect=drop):
+            start.click()
+            expect(panel).to_contain_text("저장 공간 보호 중지",timeout=10000)
+        expect(panel).to_contain_text("여유 공간 5.0 GB")
+        expect(panel).not_to_contain_text("40.0 GB")
+        if output:page.screenshot(path=output/"space-blocked.png")
         expect(panel).to_contain_text("10 GB를 초과하도록")
         assert "disk_protection" not in panel.inner_text()
         expect(start).to_be_disabled()

@@ -1,5 +1,5 @@
 """Verify row spacing is independent of text size and isolated to the current browser identity."""
-from tools.ui3_routes import open_ap_mode, open_display_options
+from tools.ui3_routes import open_all_ap, open_ap_mode, open_display_options
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -17,10 +17,13 @@ def exercise(page, *, touch=False):
     root = page.locator("html")
     nav = page.locator("#nav")
     cell = page.locator('table[data-column-schema="obs-ap"] tbody td').first
-    settings = page.get_by_label("표 행 간격")
+    settings = page.get_by_role("group", name="표 행 간격", exact=True)
+    compact_choice = settings.get_by_role("button", name="촘촘하게")
+    roomy_choice = settings.get_by_role("button", name="넉넉하게")
     def open_ap():
         nav.locator("[data-view=observations]").click()
         open_ap_mode(page, "ap")
+        open_all_ap(page)
         expect(cell).to_be_visible()
     def open_density():
         nav.locator("[data-view=settings]").click()
@@ -34,13 +37,13 @@ def exercise(page, *, touch=False):
     page.get_by_role("button",name="글자 크게").click()
     expect(root).to_have_attribute("data-font-scale","lg")
     open_density()
-    expect(settings).to_have_value("compact")
-    settings.select_option("roomy")
+    expect(compact_choice).to_have_attribute("aria-pressed", "true")
+    roomy_choice.click()
     open_ap()
     roomy = metrics()
     open_density()
-    expect(settings).to_have_value("roomy")
-    settings.select_option("compact")
+    expect(roomy_choice).to_have_attribute("aria-pressed", "true")
+    compact_choice.click()
     open_ap()
     expect(root).to_have_attribute("data-row-density","compact")
     compact = metrics()
@@ -54,8 +57,8 @@ def exercise(page, *, touch=False):
     expect(root).to_have_attribute("data-row-density","compact")
     expect(root).to_have_attribute("data-font-scale","lg")
     open_density()
-    expect(settings).to_have_value("compact")
-    settings.select_option("roomy")
+    expect(compact_choice).to_have_attribute("aria-pressed", "true")
+    roomy_choice.click()
     open_ap()
     expect(root).to_have_attribute("data-row-density","roomy")
     assert metrics() == roomy

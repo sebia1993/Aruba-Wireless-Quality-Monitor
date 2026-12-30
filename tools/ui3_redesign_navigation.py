@@ -43,8 +43,37 @@ def verify(page, service):
     for i in range(9):
         checks.nth(i).check()
     pin.click()
-    page.get_by_role("dialog", name="선택 AP 일괄 고정").get_by_role("button", name="고정", exact=True).click()
-    expect(page.locator("#notice")).to_contain_text("새 고정 9대")
+    accept = page.get_by_role("dialog", name="선택 AP 일괄 고정").get_by_role("button", name="고정", exact=True)
+    if service:
+        accept.click()
+    else:
+        # Keep the first write outstanding while the tab becomes visible.
+        # An automatic list refresh used to detach the active toolbar mid-batch.
+        held, writes = [], []
+        endpoint = "**/api/desktop/analysis"
+
+        def hold_first(route):
+            data = route.request.post_data_json
+            if data.get("source") == "/api/interests/add-ap":
+                writes.append(data["fields"]["id"])
+                if len(writes) == 1:
+                    held.append(route)
+                    return
+            route.continue_()
+
+        page.route(endpoint, hold_first)
+        with page.expect_request(lambda req: req.url.endswith("/api/desktop/analysis") and
+                                 req.post_data_json.get("source") == "/api/interests/add-ap"):
+            accept.click()
+        expect(toolbar).to_have_attribute("aria-busy", "true")
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator(".obs-hub-body")).not_to_have_attribute("aria-busy", "true")
+        held.pop().continue_()
+    # Nine serialized writes plus the authoritative read are one user action.
+    expect(page.locator("#notice")).to_contain_text("새 고정 9대", timeout=15000)
+    if not service:
+        page.unroute(endpoint, hold_first)
+        assert len(writes) == len(set(writes)) == 9
     expand_ap_secondary(page)
     page.locator("#ap-interest-menu > summary").click()
     more = page.locator("#operator-ap-pins [data-focus-key=ap-pin-expand]")
@@ -126,6 +155,7 @@ def main():
                 page = browser.new_page()
                 page.goto(url+"#settings="+token)
                 verify(page, False)
+                assert len(devices.operations.interests.list("desktop-user", view)["rows"]) == 9
                 assert not devices.monitor.requests
         interests = UserInterests(root/"interests.db")
         with service_fixture(root/"service", view, interests=interests) as (url, cert), pw.chromium.launch(

@@ -141,3 +141,62 @@
   #manual-inv-form #manual-window-kind {width:9rem}
   #manual-inv-form #manual-target-select {width:11rem}
 }
+
+/* Historic grades belong to the observation. Unclassified bars are neutral. */
+.rf-sample-time,.history-radio {
+  color:var(--muted); font-size:.8rem; font-variant-numeric:tabular-nums;
+}
+.rf-sample-time { display:block; }
+.history-reading { align-items:center; gap:.15rem .6rem; }
+.history-reading strong { white-space:normal; }
+.history-reading .history-radio { white-space:normal; overflow-wrap:anywhere; }
+.history-percent {
+  display:grid; gap:.2rem; grid-template-columns:minmax(0,1fr);
+  min-width:0; font-variant-numeric:tabular-nums;
+}
+.history-percent .radio-metric-bar { min-inline-size:0; }
+.history-reading .history-percent { min-inline-size:min(7rem,100%); }
+.report-radio-comparison td .history-percent { min-inline-size:3rem; }
+.report-radio-comparison tbody tr:last-child td { border-block-start:2px solid var(--line); }
+.history-reference { margin-inline-start:.35rem; color:var(--accent); font-size:.78rem; }
+@media (forced-colors:active) {
+  .history-percent .radio-metric-bar { appearance:auto; }
+}
+/* Use the available report width even inside the resizable desktop drawer. */
+.report-comparison { container:ap-history / inline-size; }
+@container ap-history (max-width:34rem) {
+  .history-table > table { display:block; inline-size:100%; min-inline-size:0; }
+  .history-table > table > thead {
+    position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%);
+  }
+  .history-table > table > tbody { display:grid; gap:.45rem; }
+  .history-table > table > tbody > tr {
+    min-inline-size:0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+    border:1px solid var(--line); border-radius:.5rem;
+  }
+  :is(#content,#detailBody) .table-wrap.history-table > table > tbody > tr > td {
+    display:block; min-inline-size:0; height:auto; padding:.35rem;
+    border:0; white-space:normal; overflow-wrap:anywhere; text-align:left;
+  }
+  .history-table.table-wrap {max-height:none}
+  .history-table .obs-card-label { display:block; font-size:.75rem; color:var(--muted); }
+  .history-table .obs-card-label::before { content:attr(data-label); }
+  .history-ap-list > .history-table > table > tbody > tr > td:last-child { grid-column:1/-1; }
+  .history-reading, .history-peaks > div { white-space:normal; overflow-wrap:anywhere; min-inline-size:0; }
+  .history-detail { padding:.25rem; }
+  .history-detail .report-radio-comparison h5 { font-size:.88rem; }
+}
+@container ap-history (min-width:19rem) and (max-width:34rem) {
+  .report-radio-comparison .history-table > table > tbody > tr {
+    grid-template-columns:.75fr 1fr 1fr 1.25fr .85fr;
+  }
+  :is(#content,#detailBody) .report-radio-comparison .history-table > table > tbody > tr > td {
+    padding:.3rem .2rem;
+  }
+  .report-radio-comparison td:first-child { grid-column:1/-1; }
+  .report-radio-comparison td:first-child > div { display:flex; align-items:baseline; flex-wrap:wrap; gap:.1rem .4rem; }
+  .report-radio-comparison td .history-percent { min-inline-size:0; }
+}
+@media screen and (max-width:820px) {
+  .manual-inv-form label:has(input[type="datetime-local"]) {flex-basis:16rem}
+}

@@ -1,5 +1,5 @@
 """Private AP area is revalidated from current account-scoped observations."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_all_ap, open_ap_mode
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -21,6 +21,7 @@ def main():
             login(page,url,"operator")
             page.locator("#nav [data-view=observations]").click()
             open_ap_mode(page, "ap")
+            open_all_ap(page)
             page.get_by_role("combobox", name="보기 방식", exact=True).select_option("area")
             group=page.locator(".operator-area-group").filter(has_text="AP-4F")
             group.locator("summary").click()

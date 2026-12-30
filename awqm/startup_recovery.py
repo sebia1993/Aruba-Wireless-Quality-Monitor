@@ -17,6 +17,7 @@ RETRIES = 2
 LOCK_WAIT_MS = 1500
 BACKOFF_SECONDS = .5
 PREPARATION_SECONDS = 40
+SPACE_REFRESH_SECONDS = 2
 
 class StartupCancelled(RuntimeError):
     pass
@@ -74,6 +75,7 @@ class StartupRecovery:
 
     def __init__(self,web):
         self.web=web;self.lock=RLock();self.probe_lock=Lock();self.attempt=None;self.preflight=None;self.preflight_pending=False
+        self._next_space_probe = 0.0
         # Bounded process-local acknowledgements, never payloads, grants or credentials.
         self._selected_receipts = {}
         # Retain only the 16-byte identifiers after expiry. An expired key
@@ -110,8 +112,8 @@ class StartupRecovery:
                              if id not in a.retired_targets)
     def _probe(self):
         with self.probe_lock:return self._probe_once()
-    def _probe_once(self):
-        web=self.web; result={'storage':'unknown','free_bytes':None,'disk':'unknown','local':'unknown'}
+    def _probe_storage(self):
+        web=self.web; result={'storage':'unknown','free_bytes':None,'disk':'unknown'}
         try:
             diag=web.operations.diagnostics
             root=diag.root
@@ -121,14 +123,20 @@ class StartupRecovery:
             usage=diag._usage(mount)
             access=mount.is_dir() and os.access(mount,os.R_OK|os.W_OK)
             from .storage import collection_disk_level,disk_level_with_recovery
-            previous=getattr(diag,'_level','unknown')
+            latched=getattr(diag,'disk_protection_latched',None)
+            previous='critical' if latched and latched() else getattr(diag,'_level','unknown')
             if collection_disk_level(usage.free,usage.total)!='unknown':
                 result.update(storage='accessible' if access else 'unavailable',free_bytes=usage.free,
                               protected=previous=='critical',disk=disk_level_with_recovery(previous,usage.free,usage.total))
             # Read-only preflight cannot prove that SQLite can open, lock and write.
-            if getattr(diag,'_error',None):
+            if previous=='critical' or getattr(diag,'_error',None):
                 result['write_pending']=True
         except Exception:result['storage']='unavailable'
+        return result
+
+    def _probe_once(self):
+        web=self.web
+        result={**self._probe_storage(),'local':'unknown'}
         try:
             owner=web._ownership()
             if owner in ('draining','close_unconfirmed'):result['local']='close_unconfirmed'
@@ -144,14 +152,55 @@ class StartupRecovery:
             if isinstance(exc,CollectionBusy):result['local']=exc.reason
             else:result['local']='owner_unavailable'
         return result
+    def _refresh_space(self, attempt=None):
+        # Called under self.lock. Coalesce background reads across tabs. Keep
+        # status and cancellation responsive even if the volume is slow.
+        if self.preflight_pending or time.monotonic()<self._next_space_probe:
+            return
+        prior=attempt.preflight if attempt else self.preflight
+        if not prior or prior.get('checking'):
+            return
+        self.preflight_pending=True
+        self._next_space_probe=time.monotonic()+SPACE_REFRESH_SECONDS
+        def probe():
+            try:
+                result=self._probe_storage()
+                result['local']=prior.get('local','unknown')
+                with self.lock:
+                    if self.attempt is not attempt:
+                        return
+                    if attempt is None:
+                        if self.preflight is prior:
+                            self.preflight=result
+                    else:
+                        with attempt.lock:
+                            if attempt.preflight is prior and not prior.get('checking'):
+                                attempt.preflight={**result,'rechecked':True}
+            finally:
+                with self.lock:self.preflight_pending=False
+        try:
+            Thread(target=probe,daemon=True,name='AWQM-space-refresh').start()
+        except RuntimeError:
+            self.preflight_pending=False
+
     def status(self):
         with self.lock:
-            if self.attempt:return {'startup':self.attempt.snapshot()}
-            if not self.preflight_pending and self.preflight is None:
+            if self.attempt:
+                a=self.attempt
+                with a.lock:
+                    if a.phase=='blocked' and a.reason=='disk_protection':
+                        self._refresh_space(a)
+                    return {'startup':a.snapshot()}
+            if self.preflight is not None:
+                self._refresh_space()
+            elif not self.preflight_pending:
                 self.preflight_pending=True
                 def probe():
                     result=self._probe()
-                    with self.lock:self.preflight=result;self.preflight_pending=False
+                    with self.lock:
+                        self.preflight=result
+                        self._next_space_probe=time.monotonic()+SPACE_REFRESH_SECONDS
+                        self.preflight_pending=False
                 Thread(target=probe,daemon=True,name='AWQM-startup-preflight').start()
             return {'startup':{'phase':'ready' if self.preflight is not None else 'checking','preflight':self.preflight or {}}}
     def recheck(self):
@@ -338,7 +387,13 @@ class StartupRecovery:
         except StartupCancelled:pass
         except CollectionBusy as exc:a.event('blocked',exc.reason)
         except DesktopStorageUnavailable as exc:a.event('blocked',exc.reason)
-        except ObservationDiskProtection:a.event('blocked','disk_protection')
+        except ObservationDiskProtection:
+            # The writer can trip the guard after preflight. Publish its failure
+            # with an up-to-date reading, keeping the original retry targets.
+            space=self._probe_storage()
+            with a.lock:
+                a.preflight={**space,'local':a.preflight.get('local','unknown')}
+                a.event('blocked','disk_protection')
         except DatabaseCheckTimeout:a.event('blocked','storage_check_timeout')
         except ProfileStorageUnavailable:a.event('blocked','profile_db_unavailable')
         except (ValueError,RuntimeError,OSError):a.event('blocked','start_unavailable')
