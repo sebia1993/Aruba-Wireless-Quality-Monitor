@@ -207,6 +207,7 @@ async function api(data, client=false, signal) {
         if (banner && !banner.hidden) banner.scrollIntoView({block:"nearest"});
       }
       throw Object.assign(Error(message), {sessionClosed, unavailable,
+        alertRejected: data.action === "alerts" && typeof value.error === "string" && !!value.error.trim(),
         startReported: startRejected});
     }
     if (starting && value?.ok && value.start_state !== "all_paused") startFailure = "";
@@ -2851,6 +2852,10 @@ async function saveWindowsAlerts(enabled) {
     if (!result?.ok) throw Error("알림 설정 저장 결과를 확인할 수 없습니다.");
   } catch(error) {
     if (error.sessionClosed || error.desktopShutdown || !snapshot || desktopStopping) throw error;
+    if (error.alertRejected) {
+      outcome.textContent = "저장 확인 불가 · "+error.message;
+      throw error;
+    }
     pendingAlertValue = enabled;
     outcome.textContent = alertUnconfirmed;
     throw Error(alertUnconfirmed);

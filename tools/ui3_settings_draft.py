@@ -158,6 +158,7 @@ def verify(browser):
         page.route("**/api/desktop/devices", fail_alert_save)
         bar.get_by_role("button", name="저장", exact=True).click()
         expect(page.locator("#notice")).to_contain_text("시험 저장 실패")
+        expect(page.locator("#alerts-save-state")).to_contain_text("시험 저장 실패")
         expect(bar).to_be_visible()
         expect(page.locator("#alerts-enabled")).not_to_be_checked()
         assert mutations == ["collection_policy", "alerts"]
