@@ -4,9 +4,9 @@ from . import __version__
 # The last release before the dashboard kept version receipts.
 LEGACY_VERSION = "1.0.39"
 CHANGES = (
-    "다음 수집을 기다리는 동안 관측 요약에 검증된 AP·Radio 수와 최근 수집 시각을 표시합니다.",
-    "일부 WLC만 집계된 경우 집계 범위를 표시하고 첫 수집 대기와 지연·실패를 구분합니다.",
-    "비업무 시간에도 AP 신원이 유효한 동안 수집한 Radio 이력을 저장합니다.",
+    "클러스터 안에서 선택한 AP를 비교하거나 일괄 고정하고 CSV로 저장할 수 있습니다.",
+    "시간대별 조회에서 AP의 당시 이름과 현재 이름을 함께 표시하고 단말 0대와 미측정을 구분합니다.",
+    "저장 공간이 부족할 때 수집을 다시 시작할 수 있는 조건을 안내합니다.",
 )
 
 

@@ -72,6 +72,9 @@ class DesktopInstallTests(unittest.TestCase):
         self.assertIn("-PreviousVersion '1.0.75'", self.workflow)
         self.assertIn("a0036bab50a3d2e982cf6e2bf3aeed2234169763b188b763a6aae495cc422d75", self.workflow)
         self.assertEqual(self.workflow.count("standard-user-v075-upgrade.json"), 3)
+        self.assertIn("-PreviousVersion '1.0.76'", self.workflow)
+        self.assertIn("59eeb76a24ec57d1fda4f75c8b1feee7adc7dda1efdbd72d8a1a1f27c1f7315e", self.workflow)
+        self.assertEqual(self.workflow.count("standard-user-v076-upgrade.json"), 3)
 
     def test_fixture_does_not_run_outside_disposable_job(self):
         for changes in ({"GITHUB_JOB": "windows"}, {"RUNNER_ENVIRONMENT": "self-hosted"},
