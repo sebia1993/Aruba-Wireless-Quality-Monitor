@@ -82,6 +82,30 @@ def main():
                     expect(change).not_to_be_checked()
                     expect(draft).to_contain_text("변경 취소")
                     expect(save).to_be_disabled()
+                    # Commit succeeds, but the refresh following it fails. Exercise
+                    # both directions, including the next change before recovery.
+                    reads = []
+                    def fail_refresh(route):
+                        if route.request.post_data_json.get("action") == "read":
+                            reads.append(True)
+                            route.fulfill(status=503, json={"error":"synthetic read failure"})
+                        else:
+                            route.continue_()
+                    page.route("**/api/desktop/devices", fail_refresh)
+                    try:
+                        for enabled in (True, False):
+                            change.set_checked(enabled)
+                            expect(save).to_be_enabled()
+                            reads.clear()
+                            save.click()
+                            expect(draft).to_contain_text("저장했습니다")
+                            expect(change).to_be_enabled()
+                            assert reads and devices.profiles.alerts_enabled() is enabled
+                            expect(change).to_be_checked(checked=enabled)
+                            expect(save).to_be_disabled()
+                            expect(cancel).to_be_disabled()
+                    finally:
+                        page.unroute("**/api/desktop/devices", fail_refresh)
                     change.check()
                     save.click()
                     expect(draft).to_contain_text("저장했습니다")

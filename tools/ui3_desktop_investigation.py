@@ -40,7 +40,7 @@ def exercise_cards(root, browser):
         for k, (band, channel) in enumerate((("5GHz", 44), ("2.4GHz", 6))):
             rows.append(Radio(f"{ap}:{k}", ap, "AP-"+str(201+i), slots[i//4], band, channel,
                               now, 88 if i == 0 and k == 0 else 21+i,
-                              39 if i == 0 and k == 1 else 2, -94, 7, source="aos8-cli-unvalidated"))
+                              39 if i == 0 and k == 1 else 2, -94, 0 if k else 7, source="aos8-cli-unvalidated"))
     at = now//60*60-3600
     for offset in (-300, 0, 300):
         store.save_batch([Radio(row.radio_id,row.ap_id,row.ap_name,row.controller,row.band,
@@ -128,6 +128,7 @@ def exercise_cards(root, browser):
                     expect(items.nth(3).locator("td").nth(1)).to_have_text(channel)
                     expect(items.nth(3).locator("td").nth(2)).to_have_text(utilization)
                     expect(items.nth(3).locator("td").nth(3)).to_have_text(interference)
+                    expect(items.nth(3).locator("td").nth(5)).to_have_text("7대" if band=="5GHz" else "0대")
                     if band == "5GHz":
                         expect(items.nth(1)).to_contain_text("해당 시각 측정 기록 없음")
                         expect(items.nth(1).locator("progress")).to_have_count(0)

@@ -2461,6 +2461,10 @@ function controllerGroups(scope){
 // The device roster is global. Bind actions to the same group that the
 // operator sees, and never expand an unresolved selection to every device.
 function collectionScope(){
+  // null means the operator chose the whole roster. An unresolved bookmark
+  // must never grant that scope, including while its first read is pending.
+  if(pendingPrivateBookmark||bookmarkFailure)
+    return {primary:"unresolved",controller:"",members:[]};
   const primary=primaryBookmarkId()||"all",controller=boardFilters.controller||"";
   if(primary==="all")return controller?{primary,controller,members:[controller]}:null;
   const scope=clusterScopeCatalog;
@@ -2503,12 +2507,13 @@ function paintGlobalClusterScope(){
   const select=$("global-cluster-scope");
   if(!select)return;
   const current=primaryBookmarkId()||"all", scope=clusterScopeCatalog;
+  const blocked=desktopHost&&(pendingPrivateBookmark||bookmarkFailure);
   const observed=observedClusterChoices(scope);
   const monitoring=view==="overview"||view==="observations";
   // A confirmed cluster is the shared scope. Never leave an invisible
   // controller restriction on restored links or diagnostic drill-downs.
   const clusterView=monitoring&&(current.startsWith("rf:")||current==="all"&&observed.length>0);
-  $("global-wlc").closest("label").hidden=clusterView||!scope;
+  $("global-wlc").closest("label").hidden=Boolean(blocked)||clusterView||!scope;
   $("scope-label").textContent=clusterView?"클러스터":"조회 범위";
   const choices=[["all",clusterView?(view==="overview"?"전체 요약":"전체 클러스터 및 기타 장비"):"전체 장비"],
     ...observed.map(g=>[g.id,g.name+" ("+g.controllers.length+"대)"]),
@@ -2516,12 +2521,15 @@ function paintGlobalClusterScope(){
     ...(scope?.management_areas||[]).map(a=>["management:"+a.id,"MM 관리 영역 "+a.id+" ("+a.controllers.length+"대)"]),
     ["standalone","단독 WLC"],["unconfirmed","미확인 WLC"]];
   if(!choices.some(([id])=>id===current))choices.push([current,"현재 선택 범위 확인 대기"]);
+  // A placeholder keeps “전체 요약” available as an explicit choice.
+  if(blocked)choices.unshift(["",bookmarkFailure?"범위를 다시 선택하세요":"저장된 범위 확인 중"]);
   const signature=JSON.stringify(choices);
   if(select.dataset.catalog!==signature){
     select.replaceChildren(...choices.map(([id,label])=>new Option(label,id)));
+    if(blocked)select.options[0].disabled=true;
     select.dataset.catalog=signature;
   }
-  select.value=current;
+  select.value=blocked?"":current;
   scopedControllerOptions();
   return clusterView;
 }
@@ -10216,9 +10224,41 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     return wrap;
   }
 
+  function periodBand(row){
+    return row.period_bands?.join(" / ")||"당시 대역 미확인";
+  }
+
+  // A Radio slot can change bands. Number colliding Radios consistently in
+  // the all-AP results and the single-AP drawer, independent of severity order.
+  function comparisonRadioLabels(rows){
+    const byAp=new Map(),labels=new Map();
+    for(const row of rows){
+      const id=row.physical_ap_id||row.radio_id;
+      if(!byAp.has(id))byAp.set(id,[]);
+      byAp.get(id).push(row);
+    }
+    for(const group of byAp.values()){
+      const first=new Map(),duplicates=new Set();
+      for(const row of group){
+        for(const band of new Set([row.band,...(row.period_bands||[])])){
+          if(!band)continue;
+          if(first.has(band)){
+            duplicates.add(first.get(band));
+            duplicates.add(row);
+          }else first.set(band,row);
+        }
+      }
+      const numbered=[...duplicates].sort((a,b)=>(a.band||"").localeCompare(b.band||"")||
+        (a.channel??234)-(b.channel??234)||a.radio_id.localeCompare(b.radio_id));
+      numbered.forEach((r,index)=>labels.set(r.radio_id," · Radio "+(index+1)));
+    }
+    return labels;
+  }
+
   function periodComparison(row,win,radioSuffix=""){
     const block=el("div",null,"report-radio-comparison");
-    block.append(el("h5",row.ap_name+" · "+row.band+radioSuffix));
+    const changed=row.recent?.band&&row.period_bands?.length&&!row.period_bands.includes(row.recent.band);
+    block.append(el("h5",row.ap_name+" · "+(changed?"당시 ":"")+periodBand(row)+radioSuffix));
     if(Number.isSafeInteger(win.report_at)){
       const sides=[["before","발생 전"],["at","발생 시각"],["after","발생 후"],["recent","최근 측정"]];
       const points=sides.map(([side,label])=>{
@@ -10236,7 +10276,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
           stamp.append(el("small",reason));
           return [stamp,"—","—","—","—","—"];
         }
-        stamp.append(el("small",point.controller||"당시 소속 확인 불가"));
+        stamp.append(el("small",(point.band||"대역 미확인")+" · "+(point.controller||"당시 소속 확인 불가")));
         if(point.policy_unknown)stamp.append(el("small","당시 기준 미확인"));
         const values=historyMetrics.map(([key,,unit])=>{
           const cell=el("span",Number.isFinite(point[key])?point[key]+unit:"미측정");
@@ -10411,7 +10451,8 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
         panel.id=localId("manual-history-detail");
         panel.append(el("h4",selected.label+(event?" · 발생 시각 "+historyTime(win.report_at)+" KST":" · 기간별 측정값")));
         if(event)panel.append(el("p","발생 전·후는 가장 가까운 측정값입니다. 최근 측정값은 조회 기간 판정에 포함하지 않습니다.","obs-note"));
-        for(const row of selected.radios)panel.append(periodComparison(row,win));
+        const radioLabel=comparisonRadioLabels(selected.radios);
+        for(const row of selected.radios)panel.append(periodComparison(row,win,radioLabel.get(row.radio_id)));
         const open=el("button","AP 상세 보기");open.type="button";
         const source=selected.radios.find(row=>row.radio_id===origin?.dataset.resultRadio)||selected.radios[0];
         open.dataset.resultRadio=source.radio_id;
@@ -10459,20 +10500,9 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     const eventWindow=Number.isSafeInteger(win.report_at);
     const rows=report.findings||[];
     const findings=rows.slice(pageIndex*50,(pageIndex+1)*50);
-    const identities=new Map();
-    for(const row of rows){
-      const key=JSON.stringify([row.controller,row.physical_ap_id,row.band]);
-      if(!identities.has(key))identities.set(key,[]);
-      identities.get(key).push(row);
-    }
-    const radioLabel=new Map();
-    for(const group of identities.values()){
-      if(group.length<2)continue;
-      group.sort((a,b)=>(a.channel??234)-(b.channel??234)||a.radio_id.localeCompare(b.radio_id));
-      group.forEach((r,index)=>radioLabel.set(r.radio_id," · Radio "+(index+1)));
-    }
+    const radioLabel=comparisonRadioLabels(rows);
     const detailsFor=row=>{
-      const name=row.ap_name+" · "+row.band+(radioLabel.get(row.radio_id)||"");
+      const name=row.ap_name+" · "+periodBand(row)+(radioLabel.get(row.radio_id)||"");
       if(detail||!unified.operatorApToken(row.physical_ap_id)||!row.controller||!Number.isSafeInteger(win.report_at))return name;
       const link=el("button",name);link.type="button";
       link.title="이 AP의 발생 시각 전후 조회";
@@ -10530,7 +10560,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
         if(!point)return el("span",cov.history_basis==="membership_unconfirmed"?"당시 소속 확인 불가":"해당 시각 측정 기록 없음","obs-note");
         const node=el("div",null,"report-sample");
         node.append(el("strong",kst(point.at)+" KST"),
-          el("span",[point.controller,"채널 "+(point.channel??"미측정"),
+          el("span",[point.controller,point.band||"대역 미확인","채널 "+(point.channel??"미측정"),
             "단말 "+(point.clients==null?"미측정":point.clients+"대")].join(" · ")),
           el("span","사용률 "+(point.utilization==null?"미측정":point.utilization+"%")+
              " · 간섭 "+(point.interference==null?"미측정":point.interference+"%")+
@@ -10604,7 +10634,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
           const metrics=el("div",null,"history-points");
           for(const [key] of historyMetrics)metrics.append(historyPoint(key,item.metric_peaks?.[key],win));
           return [
-            item.ap_name,item.period_controllers?.join(" / ")||"미확인",item.band,
+            item.ap_name,item.period_controllers?.join(" / ")||"미확인",periodBand(item)+(radioLabel.get(item.radio_id)||""),
             (manualFindingLabels[item.status]||"판정 보류")+(item.incomplete_samples&&item.status!=="incomplete"?" · 일부 지표 미측정":""),
             item.samples+" ("+item.danger_samples+"/"+item.watch_samples+"/"+item.incomplete_samples+")",
             metrics,cands,ctrlCell,
@@ -13667,13 +13697,24 @@ let handledOperatorHistory=null;
 let bookmarkFailure="";
 function awaitBookmarkScope(){
   if(!(pendingPrivateBookmark || bookmarkFailure) || !["overview","incidents","observations"].includes(view))return false;
+  // Collection controls live outside #content and may already be mounted
+  // when the user navigates back to a saved cluster in the same tab.
+  if(desktopHost){
+    window.awqmSyncCollectionScope?.();
+    paintGlobalClusterScope();
+    showOperatorCollection();
+    if($("notice")?.textContent==="저장된 관측을 확인하고 있습니다.")notice("");
+  }
   const host=$("content");
   if (!host) return true;
   const box=el("section",null,"panel");
   box.id="bookmark-scope-check";
   box.append(el("p",bookmarkFailure||"저장된 조회 범위와 접근 권한을 확인하고 있습니다."));
+  if(desktopHost)box.append(el("p",bookmarkFailure?
+    "수집을 시작하거나 중지하려면 조회 범위를 다시 선택하거나 저장된 조건을 해제하세요.":
+    "범위를 확인한 뒤 수집을 시작하거나 중지할 수 있습니다.","obs-note"));
   if(bookmarkFailure){
-    $("scope-note").textContent=bookmarkFailure;
+    $("scope-note").textContent=desktopHost?"":bookmarkFailure;
     const choose=el("button","저장된 조건을 해제하고 전체 허용 범위 보기");
     choose.type="button";
     choose.onclick=()=>{
@@ -13846,9 +13887,15 @@ async function restorePrivateWlcBookmark(bookmark){
   }catch{}
   if(pendingPrivateBookmark!==bookmark)return;
   pendingPrivateBookmark=null;
-  if(!active())return;
+  if(!active()){
+    if(desktopHost&&epoch===sessionGeneration&&!expired&&number===privateBookmarkEpoch){
+      bookmarkFailure="저장된 조회 범위를 확인하지 못했습니다. 조회 범위를 다시 선택하세요.";
+      awaitBookmarkScope();
+    }
+    return;
+  }
   $("content").setAttribute("aria-busy","false");
-  if(retired){
+  if(retired&&!desktopHost){
     syncControllerScope("",false,false);
     clearObservationContext();
     syncPrivateWlcBookmark("");
@@ -13859,8 +13906,9 @@ async function restorePrivateWlcBookmark(bookmark){
     notice(reason);
     return;
   }
-  if((bookmark.primary&&!primary)||(bookmark.wlc&&!controller)||(bookmark.area&&!area)){
-    bookmarkFailure=bookmark.primary&&!primary?"저장된 조회 범위를 복원할 수 없습니다. 클러스터 소속과 접근 권한을 확인하세요.":
+  if(retired||(bookmark.primary&&!primary)||(bookmark.wlc&&!controller)||(bookmark.area&&!area)){
+    bookmarkFailure=retired?"저장된 클러스터 소속이 종료되었습니다. 조회 범위를 다시 선택하세요.":
+      bookmark.primary&&!primary?"저장된 조회 범위를 복원할 수 없습니다. 클러스터 소속과 접근 권한을 확인하세요.":
       bookmark.wlc&&!controller?"저장된 WLC를 복원할 수 없습니다. 장비 등록과 접근 권한을 확인하세요.":
       "저장된 구역을 복원할 수 없습니다. 다시 선택하세요.";
     privatePrimaryBookmark=privateWlcBookmark=privateAreaBookmark=null;
@@ -15574,7 +15622,7 @@ function syncHeaderCollectionControl(){
     expired,
     isAdmin:$("role")?.dataset.role==="admin",
     headerControl:operatorLocal?.header_control||null,
-    allowStopAll:view==="overview"&&!primaryScopeSelected()&&!boardFilters.controller,
+    allowStopAll:view==="overview"&&!collectionScope(),
     inSettings:isSettings(view),
     onOpenOverview:()=>navigate("overview"),
     onOpenDevices:()=>selectSettings("devices"),
@@ -15590,6 +15638,8 @@ function showOperatorCollection(){
   const badge=$("operator-collection-status"), banner=$("operator-collection-alert");
   if(!badge||!banner||!unified)return;
   const status=expired?{caption:"수집 상태 미확인",tone:"",issues:[]}
+    : desktopHost&&(pendingPrivateBookmark||bookmarkFailure)?
+      {caption:bookmarkFailure?"조회 범위 확인 필요":"조회 범위 확인 중",tone:"",issues:[]}
     : unified.operatorCollectionStatus(overviewData,operatorLocal,desktopHost);
   showOperatorTab(status);
   const content=$("content");

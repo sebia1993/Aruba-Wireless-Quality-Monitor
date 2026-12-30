@@ -42,6 +42,41 @@ class StartupRecoveryTests(unittest.TestCase):
         self.assertEqual(self._status()['retry'],0)
         self.assertFalse(self.logins);self._assert_preserved()
 
+    def test_ready_remeasures_space_without_connecting(self):
+        from types import SimpleNamespace
+        space=SimpleNamespace(total=10**12,free=40*10**9)
+        self.monitor.diagnostics._usage=lambda _:space
+        until(lambda:self._status()['phase']=='ready')
+        self.assertEqual(self._status()['preflight']['free_bytes'],space.free)
+        space.free=4*10**9
+        until(lambda:self._status()['preflight'].get('free_bytes')==space.free,timeout=6)
+        state=self._status()['preflight']
+        self.assertEqual(state['disk'],'critical')
+        self.assertFalse(state['protected'])
+        self.assertFalse(self.logins)
+        self._assert_preserved()
+
+    def test_space_falls_after_preflight_uses_blocking_measurement(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        diag=self.monitor.diagnostics
+        space=SimpleNamespace(total=10**12,free=40*10**9)
+        diag._usage=lambda _:space
+        original=diag.open_writer
+        def run(profile):
+            space.free=4*10**9
+            return original(profile)
+        with patch.object(diag,'open_writer',side_effect=run):
+            self.assertEqual(self._begin()[0],200)
+            until(lambda:self._status()['phase']=='blocked')
+        status=self._status()
+        self.assertEqual(status['reason'],'disk_protection')
+        self.assertEqual(status['preflight']['free_bytes'],4*10**9)
+        self.assertEqual(status['preflight']['disk'],'critical')
+        self.assertTrue(status['preflight']['protected'])
+        self.assertFalse(self.logins)
+        self._assert_preserved()
+
     def test_collection_hold_recheck_preserves_receipt_and_requires_write(self):
         from types import SimpleNamespace
         space=SimpleNamespace(total=10**12,free=5*10**9)

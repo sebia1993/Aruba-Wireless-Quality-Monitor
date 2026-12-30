@@ -18,7 +18,7 @@ from time import monotonic
 from .diagnostic_view import WINDOWS, _BAND_ORDER, _quality_visible
 from .incident_reports import CANDIDATES, STATES, line, time_label
 from .manual_jobs import ReservationRejected
-from .observations_view import _build_physical_ap_groups
+from .observations_view import _UNALIGNED_CLIENT_COUNTS, _build_physical_ap_groups
 from .radio_observation_status import classify_radio_row
 from .rf_quality_policy import HistoricalRFPolicy, classify_metric_level, investigation_policy
 from .reporting import cell, timestamp
@@ -140,6 +140,16 @@ def _ap_token(view, row):
     return view.token("obs-ap\0" + physical) if physical else None
 
 
+def _comparison_values(row, *, include_clients):
+    """The same slot may have changed bands. Keep every field tied to this observation."""
+    values = {key: row.get(key) for key in ("controller", "band", "channel", "utilization", "interference", "noise")}
+    count = row.get("clients")
+    if (include_clients and row.get("client_count_basis") not in _UNALIGNED_CLIENT_COUNTS
+            and type(count) is int and 0 <= count <= (1 << 53) - 1):
+        values["clients"] = count
+    return values
+
+
 def _recent_ap_measurement(row, *, available, paused, conflict, now):
     """Project only the current, identity-checked Radio. Never use a period maximum."""
     stamp = row.get("observed_at")
@@ -149,9 +159,7 @@ def _recent_ap_measurement(row, *, available, paused, conflict, now):
         return {"status": "unmeasured"}
     if paused or not available or not row.get("display_fresh"):
         return {"status": "paused" if paused else "delayed", "at": stamp}
-    return dict(status="observed", at=stamp, **{
-        key: row.get(key) for key in ("controller", "channel", "utilization", "interference", "noise")
-    })
+    return dict(status="observed", at=stamp, **_comparison_values(row, include_clients=True))
 
 
 def run_manual_investigation(
@@ -379,6 +387,7 @@ def run_manual_investigation(
         incomplete_samples = 0
         peaks, alerts = {}, {}
         period_owners = set()
+        period_bands = set()
         policy_unknown = 0
         peak_at = None
         peak_score = -1
@@ -391,16 +400,14 @@ def run_manual_investigation(
             policy_unknown += int(unknown)
             if raw and sample.get("controller"):
                 period_owners.add(sample["controller"])
+            if sample.get("band"):
+                period_bands.add(sample["band"])
             if report_at is not None:
                 at = sample["observed_at"]
                 side = "before" if at < report_at else "after" if at > report_at else "at"
                 if side not in nearest or abs(at-report_at) < abs(nearest[side]["at"]-report_at):
-                    nearest[side] = dict(offset=side, at=at, levels=levels, policy_unknown=unknown, **{
-                        key: sample.get(key) for key in ("controller", "channel", "utilization", "interference", "noise")
-                    })
-                    count = sample.get("clients")
-                    if type(count) is int and count >= 0:
-                        nearest[side]["clients"] = count
+                    nearest[side] = dict(offset=side, at=at, levels=levels, policy_unknown=unknown,
+                                         **_comparison_values(sample, include_clients=source == "desktop"))
             if sample.get("source"):
                 all_sources.add(sample["source"])
             if sample.get("context_id"):
@@ -479,6 +486,9 @@ def run_manual_investigation(
             "metric_peaks": peaks,
             "metric_alerts": alerts,
             "period_controllers": sorted(period_owners),
+            "period_bands": sorted(period_bands),
+            # Keep the export's latest channel inside this authorized window.
+            "period_latest_channel": h_rows[-1].get("channel") if h_rows else None,
             "policy_unknown_samples": policy_unknown,
             "identity_mismatch": bool(hist.get("identity_mismatch")),
             "history_basis": hist.get("history_basis", history_basis),
@@ -827,7 +837,7 @@ def _time_points(report):
     for item in report["findings"]:
         for sample in item.get("report_samples", ()):
             values = [sample.get(k) for k in ("channel", "clients", "utilization", "interference", "noise")]
-            yield (item["ap_name"], sample.get("controller") or "미확인", item["band"],
+            yield (item["ap_name"], sample.get("controller") or "미확인", sample.get("band") or "미확인",
                    labels[sample["offset"]], timestamp(sample["at"]),
                    *("미측정" if v is None else v for v in values))
 
@@ -841,7 +851,9 @@ def _peak_text(item, key):
     if "end" in point:
         when += " ~ " + timestamp(point["end"]) + " 평균"
     owner = point["controller"] or "당시 소속 확인 불가"
-    return f"{point['value']:g}{_METRICS[key][1]} · {when} · {owner} · {grade}"
+    band = point.get("band") or "대역 미확인"
+    channel = f" CH {point['channel']}" if point.get("channel") is not None else ""
+    return f"{point['value']:g}{_METRICS[key][1]} · {when} · {band}{channel} · {owner} · {grade}"
 
 
 def manual_investigation_csv(report):
@@ -887,8 +899,8 @@ def manual_investigation_csv(report):
         w.writerow([
             cell(item["ap_name"]),
             cell(" / ".join(item["period_controllers"]) or "미확인"),
-            cell(item["band"]),
-            cell(item["channel"]),
+            cell(" / ".join(item["period_bands"]) or "미확인"),
+            cell(item["period_latest_channel"] if item["period_latest_channel"] is not None else "미확인"),
             cell(_finding_label(item, cov)),
             item["samples"],
             item["danger_samples"],
@@ -941,8 +953,8 @@ def manual_investigation_html(report):
             for v in (
                 item["ap_name"],
                 " / ".join(item["period_controllers"]) or "미확인",
-                item["band"],
-                item["channel"],
+                " / ".join(item["period_bands"]) or "미확인",
+                item["period_latest_channel"] if item["period_latest_channel"] is not None else "미확인",
                 _finding_label(item, cov),
                 f"{item['samples']} (위험 {item['danger_samples']} / 주의 {item['watch_samples']} / 일부 미측정 {item['incomplete_samples']})",
                 *(_peak_text(item, key) for key in _METRICS),
@@ -1006,7 +1018,7 @@ def manual_investigation_html(report):
         "</ul>"
         f"<h2>결과를 읽을 때</h2><ul>{limits_li}</ul>{comparison}"
         "<h2>Radio별 무선 품질</h2>"
-        "<table><thead><tr><th>AP</th><th>당시 WLC</th><th>대역</th><th>최근 채널</th><th>무선 지표</th><th>조회한 자료 수</th>"
+        "<table><thead><tr><th>AP</th><th>당시 WLC</th><th>당시 대역</th><th>기간 내 마지막 채널</th><th>무선 지표</th><th>조회한 자료 수</th>"
         "<th>최대 사용률 · KST</th><th>최대 간섭률 · KST</th><th>최대 잡음 · KST</th><th>판단 근거</th><th>단말 정보 추가 조회</th></tr></thead>"
         f"<tbody>{finding_rows}</tbody></table>"
         "<h2>같은 기간의 무선 위험 기록</h2>"
