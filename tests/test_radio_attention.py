@@ -12,6 +12,7 @@ from awqm.engine import Engine
 from awqm.live_clients import LiveClients
 from awqm.live_neighbors import LiveNeighbors
 from awqm.model import Radio
+from awqm.observation_scope import Scope, scoped_view
 from awqm.operations_overview import summarize
 from awqm.quality_ledger import QualityLedger
 from awqm.radio_attention import (
@@ -264,6 +265,25 @@ class RadioAttentionTests(unittest.TestCase):
         self.assertEqual(page(2)["items"][0]["clients"], 10)
         self.assertIsNone(page(4)["items"][0]["clients"])
         self.assertFalse(page(4)["has_next"])
+
+    def test_delayed_scoped_read_cannot_replace_new_radio_scores(self):
+        clock = Clock()
+        view = DiagnosticView(self.store, clock.now)
+        def publish(util):
+            row = _radio(1, util=util, observed_at=clock.t)
+            self.store.save(row)
+            view.publish({"coherent_controllers": 1, "expected_controllers": 1},
+                         current=[(row.radio_id, clock.t)])
+
+        publish(10)
+        previous = scoped_view(view, Scope(frozenset({"WLC-1"}), ("WLC-1",), (), (), (), None, clock.t))
+        clock.t += 1
+        publish(95)
+        # A read bound to the previous publication only gets to score its
+        # retained rows after the writer has published the next generation.
+        self.assertEqual(previous.page(operator_summary=True)["operator_summary"]["danger"], 0)
+        self.assertEqual(view.page(operator_summary=True)["operator_summary"]["danger"], 1)
+        self.assertEqual(view.page(quick="attention")["total"], 1)
 
     def test_radio_scores_keep_live_eligibility_rows_and_maintenance_independent(self):
         clock = Clock(2000)

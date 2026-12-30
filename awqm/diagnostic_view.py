@@ -160,7 +160,9 @@ class DiagnosticView:
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
-            self._radio_scores.clear()
+            # An in-flight scoped_view may still score its retained rows.
+            # Give each publication its own cache, including after a failed write.
+            self._radio_scores = {}
             self.pending_writes_blocked=False
             self._desktop_ap_clients={}
             if available:
@@ -754,14 +756,30 @@ class DiagnosticView:
                 physical=self.ap_index.get(ap_radio_token)
                 rows=[r for r in self.rows if physical is not None and self.ap_index.get(r["id"])==physical]
             elif token is None:
+                # Radios often share an AP name. Only reuse the name predicate
+                # within this request, never identity, location or scope matches.
+                name_hits = {}
+                simple = terms.single_key if query.isascii() else ""
                 def text_matches(r):
-                    if matches_ap(terms, macs, [r["ap_name"]], self.ap_index.get(r["id"])):
+                    name = r["ap_name"]
+                    hit = name_hits.get(name)
+                    if hit is None:
+                        if simple and name.isascii():
+                            # For a single ASCII term, dashless matching includes
+                            # literal and compact name matches without Unicode work.
+                            hit = simple in name.casefold().replace("-", "")
+                        else:
+                            hit = terms.matches(name) or (not terms.bulk and (
+                                query in name.casefold() or ap_matches(name)))
+                        name_hits[name] = hit
+                    if hit or (macs and matches_ap(terms, macs, (), self.ap_index.get(r["id"]))):
                         return True
                     if terms.bulk:
                         return False
                     if channel_query is not None and r["channel"]==channel_query:
                         return True
-                    if any(query in str(r[k]).casefold() for k in ("ap_name","controller","band","channel","id")) or ap_matches(r["ap_name"]):
+                    if (query in r["controller"].casefold() or query in str(r["band"]).casefold()
+                            or query in str(r["channel"]).casefold() or query in r["id"].casefold()):
                         return True
                     if location_lookup is None:
                         return False
@@ -802,8 +820,8 @@ class DiagnosticView:
                 for r in rows
             ]
             hidden_ids = {
-                r["id"] for r in rows if paused_aps and maintenance_id(self, self.ap_index.get(r["id"])) in paused_aps
-            }
+                r["id"] for r in rows if maintenance_id(self, self.ap_index.get(r["id"])) in paused_aps
+            } if paused_aps else set()
             reference_by_id = {}
             summary = None
             if operator_summary or quick:
@@ -829,12 +847,14 @@ class DiagnosticView:
                         continue
                     if quick == "high_utilization" and (utilization is None or utilization < UTILIZATION_DANGER):
                         continue
-                    pairs.append((row, state))
+                    if quick:
+                        pairs.append((row, state))
                     if sort == "severity":
                         reference_by_id[row["id"]] = ref
                     visible_danger += not hidden and ref["status"] == "danger"
                     visible_watch += not hidden and ref["status"] == "watch"
-                rows, all_classifications = zip(*pairs) if pairs else ([], [])
+                if quick:
+                    rows, all_classifications = zip(*pairs) if pairs else ([], [])
                 summary = {"inventory": len(self.rows), "matched": len(rows),
                            "danger": visible_danger if measured else None,
                            "watch": visible_watch if measured else None,

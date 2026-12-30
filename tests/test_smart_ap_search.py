@@ -40,3 +40,19 @@ class SmartAPSearchTests(unittest.TestCase):
             self.assertEqual([r["ap_name"] for r in summarize_aps(view, source="service", query=term, **options)["rows"]], [expected])
         self.assertEqual(view.page("wlc1")["total"], 0)
         self.assertEqual(view.page("3fap02", controller="WLC-1", band="2.4GHz")["total"], 0)
+        # Repeated names can belong to different physical APs. Never reuse a
+        # name hit for a MAC, a controller restriction or a location match.
+        for query, expected in (
+            ("3f-AP0", ["WLC-1", "WLC-2"]),
+            ("3F–AP–02", ["WLC-1", "WLC-2"]),
+            ("02:00:00:00:00:01", ["WLC-2"]),
+            ("3F-AP,02:00:00:00:00:01", ["WLC-2"]),
+            ("WLC-2", ["WLC-2"]),
+            ("2.4GHz", ["WLC-2"]),
+            ("annex", ["WLC-2"]),
+        ):
+            with self.subTest(query=query):
+                data = view.page(query, sort="severity", operator_summary=True,
+                                 location_lookup=lambda physical: "Annex" if physical == records[1].ap_id else "")
+                self.assertCountEqual([row["controller"] for row in data["rows"]], expected)
+                self.assertEqual(data["operator_summary"]["matched"], len(expected))
