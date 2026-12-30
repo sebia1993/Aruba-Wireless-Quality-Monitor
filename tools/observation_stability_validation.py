@@ -184,15 +184,18 @@ def exercise(pw, root, desktop):
             return scrollY;
         }""")
         assert overview_scroll>0, overview_scroll
-        def overview_geometry():
-            return page.evaluate("""() => {
+        page.evaluate("""() => {
+            window.fixtureOverviewGeometry=() => {
               const nodes=[fixtureBoard[0],fixtureBoard[1],fixtureBoard[2],fixtureHistory];
               const box=node=>{const r=node.getBoundingClientRect();return [r.top,r.height];};
               return {scroll:scrollY, viewport:innerHeight,
                       documentHeight:document.documentElement.scrollHeight,
                       elements:nodes.map(box),
                       anchors:[fixtureBoard[2],fixtureHistory.querySelector(':scope > summary')].map(box)};
-            }""")
+            };
+        }""")
+        def overview_geometry():
+            return page.evaluate("fixtureOverviewGeometry()")
         initial_geometry=overview_geometry()
         assert len(delayed_history)==1
         delayed_history[0].continue_()
@@ -207,6 +210,9 @@ def exercise(pw, root, desktop):
         previous_geometry=settled_geometry
 
         def board_publication(tick):
+            # Don't advance the fixture clock while the preceding overview
+            # request can still paint its earlier publication.
+            expect(board).to_have_attribute("aria-busy", "false")
             before = page.locator("#last-published").text_content()
             assert now + 10 <= page.evaluate("Date.now()/1000"), "future board fixture"
             publish({"LAB-AP-001": 80 + tick}, step=10)
@@ -222,7 +228,11 @@ def exercise(pw, root, desktop):
                     sleep(0.03)
                 if stepped < 10500:
                     page.clock.fast_forward(10500 - stepped)
-            page.wait_for_function("before=>document.querySelector('#last-published').textContent!==before", arg=before)
+            page.wait_for_function("""before=>{
+                const label=document.querySelector('#last-published').textContent;
+                return label!==before && label.endsWith(" KST") &&
+                    document.querySelector('#content').getAttribute('aria-busy')==='false';
+            }""", arg=before)
         for tick in range(1, 6):
             if tick == 3:
                 # As in detailed NOC, a status reflow after the synchronous
@@ -231,6 +241,7 @@ def exercise(pw, root, desktop):
                     const stamp=document.getElementById('last-published');
                     const observer=new MutationObserver(() => {
                         observer.disconnect();
+                        window.beforeSyntheticMargin=fixtureOverviewGeometry();
                         document.getElementById('notice').style.marginBottom='52px';
                     });
                     observer.observe(stamp,{childList:true,subtree:true});
@@ -254,16 +265,17 @@ def exercise(pw, root, desktop):
                       fixtureBoard[2].outerHTML,newest?.outerHTML,document.activeElement?.outerHTML.slice(0,180)];
             }"""))
             if tick==3:
-                # Retain H's original absolute-scroll acceptance for its
-                # deliberately injected notice margin mutation, not a real
-                # async chart publication. Prove this exact synthetic layout
-                # shift actually occurred and did not move physical scroll.
-                synthetic_delta=after_geometry["documentHeight"]-previous_geometry["documentHeight"]
-                assert synthetic_delta>0 and after_geometry["scroll"]==previous_geometry["scroll"], (
-                    previous_geometry,after_geometry)
-                for (top0,h0),(top1,h1) in zip(previous_geometry["anchors"],after_geometry["anchors"],strict=True):
+                # A real Desktop notice may have changed height in the same
+                # publication. Check its focus anchors first, then isolate the
+                # injected margin and require exactly zero scroll for it.
+                before_margin=page.evaluate("beforeSyntheticMargin")
+                assert_overview_anchors(previous_geometry,before_margin)
+                synthetic_delta=after_geometry["documentHeight"]-before_margin["documentHeight"]
+                assert synthetic_delta>0 and after_geometry["scroll"]==before_margin["scroll"], (
+                    before_margin,after_geometry)
+                for (top0,h0),(top1,h1) in zip(before_margin["anchors"],after_geometry["anchors"],strict=True):
                     assert abs(h1-h0)<=1 and abs((top1-top0)-synthetic_delta)<=1, (
-                        previous_geometry,after_geometry)
+                        before_margin,after_geometry)
             else:
                 assert_overview_anchors(previous_geometry,after_geometry)
             previous_geometry=after_geometry
@@ -276,10 +288,15 @@ def exercise(pw, root, desktop):
         page.locator("#noc-mode").click()
         root_noc = board.locator(".operator-noc")
         expect(root_noc).to_be_visible()
+        # Entering NOC initially renders the cached Overview, then requests
+        # noc_current. Choose the evidence list only after that response.
+        expect(board).to_have_attribute("aria-busy", "false")
         # The minimal Service fixture has no shared incident projection;
         # the legacy evidence list is already the active list in that case.
-        if root_noc.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True).count():
-            root_noc.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True).click()
+        evidence = root_noc.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True)
+        if desktop or evidence.count():
+            expect(evidence).to_be_visible()
+            evidence.click()
         cycle = root_noc.locator("[data-focus-key=noc-auto-turn]")
         expect(cycle).to_have_attribute("aria-pressed", "false")
         expect(root_noc.locator(".operator-noc-card")).to_have_count(12)
@@ -293,6 +310,7 @@ def exercise(pw, root, desktop):
         for tick in range(1, 6):
             board_publication(tick)
             expect(cycle).to_be_focused()
+            expect(cycle).to_have_attribute("aria-pressed", "true")
             assert page.evaluate("fixtureNoc.isConnected")
         page.locator("#noc-detail-mode").click()
         expect(board).to_have_attribute("aria-busy", "false")
