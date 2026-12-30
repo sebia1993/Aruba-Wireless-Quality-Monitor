@@ -518,23 +518,29 @@ async def active_collection(pages, signals, url, view, report):
                         and state.get("coherent_controllers") == 4 and previous.keys() == current.keys())
                 if full and all(at > previous[rid] for rid, at in current.items()):
                     metrics["gate"] = "durable_full_generation"
-                    snapshot_start = time.perf_counter()
-                    data = await asyncio.to_thread(view.store.snapshot)
-                    snapshot_end = time.perf_counter()
-                    stamps = committed_timestamps(previous, current, data)
-                    anomalous = {r["ap_id"] for r in data["radios"] if r["utilization"] == 80}
-                    require(stamps == last_receipts and len(stamps) == 4 and len(anomalous) == 100,
-                            "stored samples do not match four successful Radio polls at the expected scale")
-                    require(metrics["read_rounds"] > rounds_at_previous, "no concurrent browser reads during poll")
-                    rounds_at_previous = metrics["read_rounds"]
                     commit_clock = view.store.committed_at
                     require(all(commit_clock[rid][0] == at for rid, at in current.items()),
                             "durable writer has no receipt for this sample")
                     full_commit = max(commit_clock[rid][1] for rid in current)
+                    # Reserve the passive refresh before the independent DB
+                    # check yields. Otherwise an entirely new simulated search
+                    # round can jump ahead of an already committed generation.
+                    # In-flight reads still finish and all wait/verification
+                    # time remains in the original commit-to-paint measurement.
                     lock_start = time.perf_counter()
                     overlapping_round = reader_round
                     async with operator_actions:
                         lock_acquired = time.perf_counter()
+                        snapshot_start = time.perf_counter()
+                        data = await asyncio.to_thread(view.store.snapshot)
+                        snapshot_end = time.perf_counter()
+                        stamps = committed_timestamps(previous, current, data)
+                        anomalous = {r["ap_id"] for r in data["radios"] if r["utilization"] == 80}
+                        require(stamps == last_receipts and len(stamps) == 4 and len(anomalous) == 100,
+                                "stored samples do not match four successful Radio polls at the expected scale")
+                        require(metrics["read_rounds"] > rounds_at_previous, "no concurrent browser reads during poll")
+                        rounds_at_previous = metrics["read_rounds"]
+                        checks_end = time.perf_counter()
                         # No search/click may refresh the DOM during this timer.
                         # The ordinary SSE listener and HTTPS refresh must do it.
                         revision = view.notification()["revision"] + 1
@@ -550,7 +556,7 @@ async def active_collection(pages, signals, url, view, report):
                             "cycle": metrics["completed_cycles"] + 1,
                             "commit_to_snapshot_start_seconds": round(snapshot_start-full_commit, 6),
                             "snapshot_seconds": round(snapshot_end-snapshot_start, 6),
-                            "post_snapshot_checks_seconds": round(lock_start-snapshot_end, 6),
+                            "post_snapshot_checks_seconds": round(checks_end-snapshot_end, 6),
                             "fixture_operator_lock_wait_seconds": round(lock_acquired-lock_start, 6),
                             "overlapping_operator_read": ({"round":overlapping_round[0],
                                 "read_started_relative_to_commit":round(overlapping_round[1]-full_commit,6),
